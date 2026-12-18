@@ -38,7 +38,18 @@ COPY --from=build --chown=node:node /app/.next ./.next
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/public ./public
 COPY --from=build --chown=node:node /app/next.config.ts /app/package.json ./
+# Raw CLI/Next config imports and skill resources are needed outside the compiled .next tree.
+COPY --from=build --chown=node:node /app/tsgw/release/index.js ./tsgw/release/index.js
+COPY --from=build --chown=node:node /app/tsgw/cat-monitoring/next-config.mjs ./tsgw/cat-monitoring/next-config.mjs
+COPY --from=build --chown=node:node /app/tsgw/session-management/skills ./tsgw/session-management/skills
+COPY --from=build --chown=node:node /app/tsgw/wakeups/skills ./tsgw/wakeups/skills
 USER node
+
+# Check the final, pruned filesystem as the runtime user without starting a server.
+RUN node bin/pi-web.js --version \
+    && node -e 'require("next/dist/server/config").default(require("next/constants").PHASE_PRODUCTION_SERVER, process.cwd()).catch(error => { console.error(error); process.exitCode = 1; })' \
+    && test -s tsgw/session-management/skills/tsgw-session-management/SKILL.md \
+    && test -s tsgw/wakeups/skills/tsgw-session-wakeup/SKILL.md
 
 EXPOSE 30141
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

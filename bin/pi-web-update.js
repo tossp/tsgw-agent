@@ -46,7 +46,8 @@ function getInstallKind({ pkgDir, npmRoot, realpath = fs.realpathSync }) {
   const realPkgDir = realpathOrSelf(pkgDir, realpath);
   if (realPkgDir.split(/[\\/]/).includes("_npx")) return "npx";
   if (!npmRoot) return "other";
-  const inGlobalRoot = realPkgDir === realpathOrSelf(path.join(npmRoot, ...PACKAGE_NAME.split("/")), realpath);
+  // Resolve the npm root only: an npm-linked package is a source checkout.
+  const inGlobalRoot = realPkgDir === path.join(realpathOrSelf(npmRoot, realpath), ...PACKAGE_NAME.split("/"));
   return inGlobalRoot ? "global" : "other";
 }
 

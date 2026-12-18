@@ -28,8 +28,9 @@ const files = [
   "package.json", "LICENSE", "README.md", "next.config.ts", "bin/pi-web.js",
   "tsgw/release/index.js", "tsgw/cat-monitoring/next-config.mjs", "bin/prepare-terminal.js", ".next/BUILD_ID", ".next/server/app/login2/page.js",
   "tsgw/login2/README.md", "tsgw/release/README.md", "tsgw/cat-monitoring/BUILD.md", "public/login2/assets/emblem.webp",
+  "tsgw/wakeups/skills/tsgw-session-wakeup/SKILL.md", "tsgw/session-management/skills/tsgw-session-management/SKILL.md",
   "public/login2/assets/pi-reference-license.txt",
-  ...["permission", "password", "read", "verified", "welcome"].map((name) => `public/login2/assets/pi-${name}.mp3`),
+  ...["connected", "permission", "password", "read", "verified", "welcome"].map((name) => `public/login2/assets/pi-${name}.mp3`),
 ];
 
 test("fork identity, lockfile and CLI name are persisted in project source", () => {
@@ -178,7 +179,9 @@ test("packing requires login2 routes, generated assets and license without dev d
   for (const path of [".env.local", ".npmrc", "public/.env", ".git/config", ".next/dev/server.js", ".next/cache/cache", ".next/server/route-cache/foo", ".next/server/chunks/page.js.map", ".next/build.log", "public/private.key", "public/id_rsa", "public/credentials.json", "public/service-account.json", "bin/.aws/config", "public/cert.p12"]) {
     assert.throws(() => verifyPack(manifest, [...files, path]), undefined, path);
   }
-  assert.throws(() => verifyPack(manifest, files.filter((file) => !file.endsWith("pi-password.mp3"))));
+  for (const path of files) {
+    assert.throws(() => verifyPack(manifest, files.filter((file) => file !== path)), { message: `Missing published file: ${path}` });
+  }
   assert.throws(() => verifyPack({ ...manifest, name: "@agegr/pi-web" }, files));
   assert.throws(() => verifyPack({ ...manifest, name: "@tossp/tsgw-agent" }, files));
 });

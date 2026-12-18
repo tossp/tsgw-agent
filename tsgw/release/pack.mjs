@@ -18,8 +18,9 @@ export function verifyPack(manifest, files) {
     "package.json", "LICENSE", "README.md", "next.config.ts",
     "bin/pi-web.js", "tsgw/release/index.js", "tsgw/cat-monitoring/next-config.mjs", "bin/prepare-terminal.js", ".next/BUILD_ID",
     ".next/server/app/login2/page.js", "tsgw/login2/README.md", "tsgw/release/README.md", "tsgw/cat-monitoring/BUILD.md",
+    "tsgw/wakeups/skills/tsgw-session-wakeup/SKILL.md", "tsgw/session-management/skills/tsgw-session-management/SKILL.md",
     "public/login2/assets/emblem.webp", "public/login2/assets/pi-reference-license.txt",
-    ...["permission", "password", "read", "verified", "welcome"].map((name) => `public/login2/assets/pi-${name}.mp3`),
+    ...["connected", "permission", "password", "read", "verified", "welcome"].map((name) => `public/login2/assets/pi-${name}.mp3`),
   ]) assert.ok(paths.has(path), `Missing published file: ${path}`);
   for (const path of paths) {
     assert.doesNotMatch(path, /(^|\/)(?:\.env(?:\.|$)|\.npmrc$|\.git\/|node_modules\/|test-results\/)/, `Unsafe file: ${path}`);
