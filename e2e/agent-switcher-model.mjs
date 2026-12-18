@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { startE2eCatCapture } from "../tsgw/cat-monitoring/e2e-isolation.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 assert.ok(!existsSync(join(root, ".next/dev/lock")), "Use a checkout without an active dev server");
@@ -63,7 +64,7 @@ function seed(id, config = {}) {
 seed(mainId, { model: "main-model", thinking: "high" });
 for (const config of children) seed(`e2e-agent-model-${config.id}`, config);
 
-let server, serverExited, browser, page, serverError;
+let server, serverExited, browser, page, serverError, cat;
 const serverLog = createWriteStream(join(artifacts, "agent-switcher-model-server.log"));
 try {
   const probe = createServer();
@@ -72,9 +73,10 @@ try {
   const port = probe.address().port;
   await new Promise((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
   const base = `http://127.0.0.1:${port}`;
+  cat = await startE2eCatCapture(agentDir);
   server = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), "dev", "-H", "127.0.0.1", "-p", String(port)], {
     cwd: root,
-    env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1" },
+    env: { ...process.env, ...cat.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   server.once("error", (error) => { serverError = error; });
@@ -97,7 +99,7 @@ try {
   }
   browser = await chromium.launch({ args: process.getuid?.() === 0 ? ["--no-sandbox"] : [] });
   for (const [width, locale] of [[1280, "en"], [390, "en"], [320, "en"], [390, "zh-CN"]]) {
-    const context = await browser.newContext({ viewport: { width, height: 900 }, locale: "en-US" });
+    const context = await cat.newContext(browser, { viewport: { width, height: 900 }, locale: "en-US" });
     await context.addInitScript((value) => localStorage.setItem("pi-locale", value), locale);
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
@@ -181,5 +183,9 @@ try {
     clearTimeout(forceKill);
   }
   serverLog.end();
-  rmSync(agentDir, { recursive: true, force: true });
+  try {
+    await cat?.close();
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true });
+  }
 }

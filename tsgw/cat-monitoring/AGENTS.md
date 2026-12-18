@@ -2,7 +2,7 @@
 
 ## 公共入口
 
-`index.ts` 统一导出跨环境 `reportCatError()`、`reportCatAgentEvent()`，宿主使用 `@/tsgw/cat-monitoring`；Node-only 配置从 `server.ts` 导出 `getCatConfig()`，使用 `@/tsgw/cat-monitoring/server`。`browser-init.ts`、`server-init.ts`、`next-config.mjs`、`global-error.tsx` 保持专用环境／框架入口，不混入公共 capture 依赖图。构建归档与补传的正式操作说明见 [BUILD.md](BUILD.md)。
+`index.ts` 统一导出跨环境 `reportCatError()`、`reportCatAgentEvent()`、`reportCatStreamFailure()`，宿主使用 `@/tsgw/cat-monitoring`；Node-only 配置从 `server.ts` 导出 `getCatConfig()`，使用 `@/tsgw/cat-monitoring/server`。`browser-init.ts`、`server-init.ts`、`next-config.mjs`、`global-error.tsx` 保持专用环境／框架入口，不混入公共 capture 依赖图。构建归档与补传的正式操作说明见 [BUILD.md](BUILD.md)。
 
 ## 范围与边界
 
@@ -27,7 +27,8 @@
 | `cat-artifacts.mjs` | CLI/API：同次构建 JS/map 原字节归档、Debug ID/逐文件 hash 校验；构建根默认仍为 cwd，不是脚本目录。 |
 | `cat-upload.mjs` | CLI/API：校验归档并调用当前 SDK 依赖的官方插件公开 API；仅补传原件，不重新注入 Debug ID、不构建。 |
 | `*.test.mjs` | 模块专属单测；真实 Sentry 内存 transport/beforeSend、本地 faux HTTP、真实 tar 与真实 SDK webpack 包装。 |
-| `e2e.mjs` | 浏览器回归，与运行时 cat-monitoring.ts 异名以防 extensionless import 误入 CLI；默认根为模块上两层，支持 CAT_E2E_ROOT。仅在独占测试目录启动，不与现有 dev 服务争锁。 |
+| `e2e.mjs` | 浏览器回归，与运行时 cat-monitoring.ts 异名以防 extensionless import 误入 CLI；默认根为模块上两层，支持 CAT_E2E_ROOT。仅在独占测试目录启动，不与现有 dev 服务争锁。默认 Node 与浏览器 envelope 均留本地，显式 live 模式保留原有真实回读流程。 |
+| `e2e-isolation.mjs` | 复用 `../release/smoke-cat.mjs` 的 `startCatCapture()`，为测试启动子进程提供本地 transport 环境，创建 browser context 时先安装拦截，结束时检查收集器错误并关闭。保持 context 原有选项及 service worker 行为。 |
 
 ## 全部模块外接入点
 
@@ -39,25 +40,30 @@
 | `app/global-error.tsx` | 保留 use client 与默认导出，通过模块重导出实际 boundary。 |
 | `app/api/cat-config/route.ts` 的 GET / dynamic | 调用 getCatConfig；保留 force-dynamic、Response.json、Cache-Control: no-store。 |
 | `proxy.ts` 的 `routeRequest()` | `/api/cat-config` 与 `/api/web-auth` 同处既有认证豁免分支，供登录前读取公开配置；仍经过 Host／来源检查，不改变 CORS 策略。 |
+| `Dockerfile` 的 runtime 阶段 | 复制 `tsgw/cat-monitoring/next-config.mjs` 供 Next 加载，检查方式见 [release 模块](../release/AGENTS.md)。 |
 | 根 `next.config.ts` 的 webpack / default export | webpack callback 内调用 applyCatWebpack 后继续宿主 GFM loader；default export 调用 withCatMonitoring，保留配置根路径、版本读取、Next/webpack callback 及全部上游配置。 |
 | `lib/agent-client.ts` 的 sendAgentCommand | 调用 reportCatError；保留异常重抛、4xx 不报告、5xx/2xx error 报告，以及 2xx 无效 JSON 报告后仍返回 undefined。上游斜杠命令参数补全的 AbortSignal 传给 fetch，正常取消沿用模块的 AbortError 忽略规则。 |
-| `lib/agent-event-connection.ts` 的 ensureConnected / open / fail | 原失败边界调用 capture；manual close、换会话、页面释放不报告，沿用宿主重连机制。 |
+| `lib/agent-event-connection.ts` 的 ensureConnected / open / fail | 失败边界统一经 `reportCatStreamFailure()` 采集，CAT 的 reason 沿用宿主 `stuck`、`error`、`ready_timeout`、`startup_error`、`stale`。manual close、换会话、页面释放不报告，沿用宿主重连机制和异常 status。 |
 | `lib/agent-event-stream.ts` 的 publishSession catch | 报告启动失败并发 startup_error；保留普通中断/关闭行为。 |
-| `app/api/agent/new/route.ts` 的 POST / `app/api/agent/[id]/route.ts` 的 POST / GET | 经模块入口采集；保留 source、operation、session 与响应内容。已有会话 POST 按上游 HTTP 状态报告 404 和 5xx，GET 报告 `get_state` 的 5xx。沿用上游的命令拒绝状态及正常冷会话响应。 |
-| `lib/agent-session-wrapper.ts` 的 AgentSessionWrapper.emit / constructor | tracer 先于首次通知就绪；原始 emission 在其局部 scope 内采集一次，初始 session_start 的 extension_error 转启动通知并提前 return 前须已采集。重播和多浏览器订阅不重复采集，不迁入逐浏览器 SSE 转发。 |
+| `app/api/agent/new/route.ts` 的 POST / `app/api/agent/[id]/route.ts` 的 POST / GET | 经模块入口采集；保留 source、operation、session 与响应内容。新会话 POST 按实际 HTTP 状态报告 5xx，正常 4xx 拒绝不报；已有会话 POST 报告 404 和 5xx，GET 报告 `get_state` 的 5xx。沿用上游的命令拒绝状态及正常冷会话响应。 |
+| `lib/agent-session-wrapper.ts` 的 AgentSessionWrapper.emit / constructor | tracer 先于首次通知就绪；仅识别到错误后进入 tracer 局部 scope 采集一次，初始 session_start 的 extension_error 转启动通知并提前 return 前须已采集。重播和多浏览器订阅不重复采集，不迁入逐浏览器 SSE 转发。 |
 | `hooks/useAgentSession.ts` 的 `ensureNewSession()` | 调用公共 `reportCatError()`，覆盖 `ensure_session` 请求异常及非成功响应的 5xx；保留缺失 cwd 的提示与草稿恢复行为。 |
 | `tsgw/agent-tracing/policy.test.mjs` | 从 ../cat-monitoring/server 获取配置，验证 Node 初始化与独立 tracing policy。 |
 | `lib/agent-client.test.mjs` / `lib/agent-event-connection.test.mjs` | 宿主测试留原位；CAT 专属测试和 Sentry setup 在本模块，执行真实宿主代码，连接 fake 仅作夹具。 |
+| `e2e/run.mjs` | Next 子进程使用本地收集器 env；入口局部 browser 对象的 `newContext` 安装收集器路由，`newBrowserCDPSession` 原样转发，涵盖所有子检查及额外 context。浏览器及 Next 退出后检查并关闭收集器。 |
+| `e2e/side-session.mjs` | 移除该子检查原有重复 CAT 路由，由 `run.mjs` 的 context 统一接入；其他检查仍沿用 `checkX({ browser })`。 |
+| `e2e/agent-switcher-model.mjs`、`e2e/pdf-page-fragment.mjs`、`e2e/terminal.mjs` | 各独立 Next 启动脚本同样接入本地收集器 env、全部 browser context 和结束检查。保留各自测试内容与启动模式。 |
 | `.github/workflows/tsgw-npm.yml` | 归档/上传命令使用本模块同名脚本；保持既有触发、分支守卫、job 依赖及凭据边界。 |
 | 根 `package.json` 的 files / scripts.test | 测试发现必须包含全部 tsgw/**/*.test.mjs（包括 release）；Next 启动读取原始 next.config.ts，故原始 tsgw/cat-monitoring/next-config.mjs 必须进入 npm files，不能只打包 .next。 |
-| 根 `AGENTS.md`、`README.md`、`tsgw/AGENTS.md`、`e2e/README.md`、`docs/agents/sessions.md` CAT 段、`tsgw/release/README.md` | 固定入口与发布说明只索引本模块规则和 `BUILD.md`，保留上游其余说明。 |
+| 根 `AGENTS.md`、`README.md`、`tsgw/AGENTS.md`、`e2e/README.md`、`docs/agents/sessions.md` CAT 段、`tsgw/release/README.md` | 固定入口与发布说明索引本模块规则和 `BUILD.md`；E2E README 同步说明测试隔离，保留上游其余说明。 |
 
 ## 依赖但未修改的宿主契约
 
 - `instrumentation-node.ts` 的 HTTP dispatcher、codemode、关闭 SSE 和 SDK 预热属于宿主；该文件的 CORS 与 wakeups 接线见各自模块清单。
 - `cat-config.ts` 直接导入根 package.json，不依赖构建机工作目录；浏览器只通过 API 获得公开配置，不能导入 Node-only 文件。
-- Next 本地指南：`node_modules/next/dist/docs/01-app/02-guides/instrumentation.md`、`03-api-reference/03-file-conventions/instrumentation{,-client}.md`、`03-api-reference/05-config/01-next-config-js/webpack.md`。根入口位置、Node/Edge 分支、静态客户端加载及 webpack 回调次数均需升级复核。
+- Next 本地指南：`node_modules/next/dist/docs/app/` 下的 `guides/instrumentation.md`、`api-reference/file-conventions/instrumentation{,-client}.md`、`api-reference/config/next-config-js/webpack.md`。根入口位置、Node/Edge 分支、静态客户端加载及 webpack 回调次数均需升级复核。
 - Sentry 继续使用原 `@sentry/nextjs` 与官方构建插件；不自行重建 SDK 配置 schema 或默认集成列表。
+- E2E 复用 release 的 `smoke-cat.mjs` / `smoke-cat-preload.cjs`，固定 DSN 和浏览器 tunnel 保持原值；Node HTTP/fetch 重定向回环，DNS 漏网记为失败，浏览器 context 拦截 CAT。原始 envelope 只保留在内存。`public/sw.js` 只处理同源 GET，CAT 的跨源 POST 仍由浏览器路由处理；上游升级时复核这个边界。
 
 ## 构建与发布边界
 
@@ -76,7 +82,8 @@ node tsgw/cat-monitoring/e2e.mjs
 ```
 
 - `cat-startup-events.integration.test.mjs` 以真实 Pi SDK、wrapper、route 和内存 capture 验证启动通知、初始 hook 错误单次采集、重播去重及 CAT/HTTP status 一致；不发真实遥测。
-- 最后一条为独占工作树的可选浏览器回归，默认拦截 envelope，不证明服务端入库或 symbolication；`E2E_SERVER_MODE=start` 仅用于已有干净生产构建的隔离目录。`CAT_E2E_LIVE=1` 会真实发事件，必须另获授权并回读 CAT 确认；CAT 升级期间不得运行，也不增加永久测试路由。
+- `cat-new-route.test.mjs` 与 `cat-agent-event-connection.test.mjs` 验证新会话响应状态、宿主 SSE reason 及非故障行为；`node --test tsgw/release/smoke-isolation.test.mjs` 验证复用的 Node transport 与 DNS 漏网检测。
+- 最后一条为独占工作树的可选浏览器回归，默认本地拦截 Node 与 browser envelope，不证明服务端入库或 symbolication；`E2E_SERVER_MODE=start` 仅用于已有干净生产构建的隔离目录。`CAT_E2E_LIVE=1` 会真实发事件，必须另获授权并回读 CAT 确认；CAT 升级期间不得运行，也不增加永久测试路由。
 - 主动 LSP 检查变更 TS 文件；未确认 clean 时用完整 tsc 补充，不把静默、超时或 push-only 当作 clean，不为消除既有辅助规则提示改写无关业务。
 - 本地内存 transport、faux HTTP 和浏览器拦截不验证生产 CAT 摄入或 symbolication；真实供应商请求、OAuth 刷新、费用及部署效果未验收。部署和真实遥测实发均未获授权。
 - 保留 [Agent tracing 规则](../agent-tracing/AGENTS.md)的正文待确认边界；不能承诺 SDK 不带正文，也不能以错误未上报或 span 成功声称任务业务成功。

@@ -21,6 +21,7 @@
 | `lib/rpc-manager.ts` 的 import、普通会话和启用工具的侧聊共用的 extensionFactories | 注册工具与技能资源，侧聊执行仍由宿主策略限制；保持 Chat only、子代理、侧聊 allow-list、现有 builtins 和扩展加载完整。Node 路径使用相对模块公共入口以兼容 Jiti 测试。 |
 | `tsgw/wakeups/host.ts` 的定时投递 | 通过 `createNotificationTargets()` 取得目标并受理通知。调度所有权与 SDK 提交确认由唤醒模块管理。 |
 | `lib/rpc-manager.ts` 的 `initializeWakeups()` | 注入宿主会话查找、严格重开和新建函数。核对会话 ID、文件头与项目目录，沿用宿主缓存和文件访问根。 |
+| `Dockerfile` 的 `runtime`、`tsgw/release/pack.mjs` 的 `verifyPack()` | 核对容器及 npm 包内的会话管理技能。 |
 | `package.json` 的 files | 发布新技能资源，测试清单已包含 tsgw/**/*.test.mjs，无需额外测试脚本。 |
 | `tsgw/AGENTS.md`、`docs/agents/tools.md` | 模块与技能薄索引。 |
 

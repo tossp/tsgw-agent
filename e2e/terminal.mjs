@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { startE2eCatCapture } from "../tsgw/cat-monitoring/e2e-isolation.mjs";
 import { showSidebarFiles, showSidebarSessions } from "./sidebar.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -41,9 +42,10 @@ const port = probe.address().port;
 await new Promise((resolve) => probe.close(resolve));
 const base = `http://127.0.0.1:${port}`;
 const log = createWriteStream(join(artifacts, "server.log"));
+const cat = await startE2eCatCapture(agentDir);
 const server = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), "dev", "-H", "127.0.0.1", "-p", String(port)], {
   cwd: root,
-  env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1", HISTFILE: process.platform === "win32" ? "NUL" : "/dev/null", BASH_SILENCE_DEPRECATION_WARNING: "1", SHELL: process.platform === "win32" ? process.env.SHELL : "/bin/bash" },
+  env: { ...process.env, ...cat.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1", HISTFILE: process.platform === "win32" ? "NUL" : "/dev/null", BASH_SILENCE_DEPRECATION_WARNING: "1", SHELL: process.platform === "win32" ? process.env.SHELL : "/bin/bash" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 server.stdout.pipe(log, { end: false });
@@ -61,7 +63,7 @@ try {
   // E2E_ONLY=touch-paste runs only that part.
   const only = process.env.E2E_ONLY?.split(",");
   for (const viewport of only && !only.includes("basic") ? [] : [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-    const context = await browser.newContext({ viewport, locale: "en-US" });
+    const context = await cat.newContext(browser, { viewport, locale: "en-US" });
     const page = await context.newPage();
     page.setDefaultTimeout(30_000);
     const errors = [];
@@ -334,12 +336,13 @@ try {
   server.kill("SIGTERM");
   await serverExit;
   log.end();
+  await cat.close();
 }
 
 // --- Paste on a phone: the Paste key and press-and-hold (lib/terminal-touch-paste.ts) ---
 
 async function touchPaste(browser) {
-  const context = await browser.newContext({
+  const context = await cat.newContext(browser, {
     viewport: { width: 390, height: 844 }, locale: "en-US",
     hasTouch: true, isMobile: true, permissions: ["clipboard-read", "clipboard-write"],
   });

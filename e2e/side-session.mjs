@@ -6,7 +6,6 @@ export async function checkSideSession({ browser, base, artifacts, parentSession
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
     const context = await browser.newContext({ viewport, locale: "en-US" });
     await context.addInitScript(() => localStorage.setItem("pi-locale", "en"));
-    await context.route("https://cat.tossp.com/**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
     const page = await context.newPage();
     page.setDefaultTimeout(30_000);
     const errors = [];
@@ -41,7 +40,10 @@ export async function checkSideSession({ browser, base, artifacts, parentSession
       assert.equal(toolsResponse.status(), 200);
       const { success, data: tools } = await toolsResponse.json();
       assert.equal(success, true);
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), ["bash", "read"]);
+      // Tool declarations can include parent tools. Execution policy is tested in rpc-manager-side.integration.
+      const active = tools.filter(tool => tool.active).map(tool => tool.name);
+      for (const name of ["bash", "read", "schedule_wakeup"]) assert.ok(active.includes(name), name);
+      assert.deepEqual(active.filter(name => name.endsWith("_wakeup") || name.endsWith("_wakeups")), ["schedule_wakeup"]);
       await panel.locator("textarea").fill("An unsent side-chat draft");
       assert.equal(await composer.inputValue(), "", "the side composer does not overwrite the main draft");
       await page.reload({ waitUntil: "domcontentloaded" });

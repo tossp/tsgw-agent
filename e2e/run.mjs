@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { startE2eCatCapture } from "../tsgw/cat-monitoring/e2e-isolation.mjs";
 import {
   checkElementPick,
   checkFilePanel,
@@ -79,7 +80,8 @@ function writeSession(id, entries) {
 
 let server;
 let serverExited;
-let browser;
+let cat;
+let chromiumBrowser;
 let page;
 let context;
 let serverError;
@@ -87,7 +89,7 @@ const serverLog = createWriteStream(join(artifacts, "server.log"));
 const interrupt = () => {
   process.exitCode = 1;
   server?.kill("SIGTERM");
-  void browser?.close().catch(() => {});
+  void chromiumBrowser?.close().catch(() => {});
 };
 process.once("SIGINT", interrupt);
 process.once("SIGTERM", interrupt);
@@ -202,9 +204,10 @@ try {
   const port = probe.address().port;
   await new Promise((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
   const base = `http://127.0.0.1:${port}`;
+  cat = await startE2eCatCapture(agentDir);
   server = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), mode, "-H", "127.0.0.1", "-p", String(port)], {
     cwd: root,
-    env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", PI_WEB_SKIP_VERSION_CHECK: "1", NEXT_TELEMETRY_DISABLED: "1" },
+    env: { ...process.env, ...cat.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", PI_WEB_SKIP_VERSION_CHECK: "1", NEXT_TELEMETRY_DISABLED: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   server.once("error", (error) => { serverError = error; });
@@ -293,10 +296,13 @@ try {
     console.log("PASS: external session-file appends are visible on force/mount reads");
   }
 
-  browser = await chromium.launch();
+  chromiumBrowser = await chromium.launch();
+  const browser = {
+    newContext: (options) => cat.newContext(chromiumBrowser, options),
+    newBrowserCDPSession: () => chromiumBrowser.newBrowserCDPSession(),
+  };
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
     context = await browser.newContext({ viewport, locale: "en-US" });
-    await context.route("https://cat.tossp.com/**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
     await context.tracing.start({ screenshots: true, snapshots: true });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
@@ -741,7 +747,7 @@ try {
   if (page) await page.screenshot({ path: join(artifacts, "failure.png") }).catch(() => {});
   if (context) await context.tracing.stop({ path: join(artifacts, "trace.zip") }).catch(() => {});
 } finally {
-  await browser?.close().catch(() => {});
+  await chromiumBrowser?.close().catch(() => {});
   if (server && server.exitCode === null && server.signalCode === null) {
     server.kill("SIGTERM");
     const forceKill = setTimeout(() => server.kill("SIGKILL"), 10_000);
@@ -749,7 +755,11 @@ try {
     clearTimeout(forceKill);
   }
   serverLog.end();
-  rmSync(agentDir, { recursive: true, force: true });
-  process.off("SIGINT", interrupt);
-  process.off("SIGTERM", interrupt);
+  try {
+    await cat?.close();
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true });
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  }
 }

@@ -1,5 +1,5 @@
 // Standalone CAT regression: fixed DSN, host identity and real browser SDK envelopes.
-// Browser envelopes stay local unless CAT_E2E_LIVE=1 explicitly enables live receipt checks.
+// Node and browser envelopes stay local unless CAT_E2E_LIVE=1 explicitly enables live receipt checks.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { startE2eCatCapture } from "./e2e-isolation.mjs";
 
 const root = process.env.CAT_E2E_ROOT || fileURLToPath(new URL("../..", import.meta.url));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -19,15 +20,12 @@ const artifacts = join(root, "test-results/e2e");
 mkdirSync(artifacts, { recursive: true });
 const marker = `cat-e2e-${Date.now()}`;
 const live = process.env.CAT_E2E_LIVE === "1";
-const events = [];
-const itemTypes = [];
+const liveItems = [];
 
-function parseEnvelope(body) {
+function parseLiveEnvelope(body) {
   const lines = body.toString().split("\n");
   for (let index = 1; index + 1 < lines.length; index += 2) {
-    const header = JSON.parse(lines[index]);
-    itemTypes.push(header.type);
-    if (header.type === "event") events.push(JSON.parse(lines[index + 1]));
+    liveItems.push({ type: JSON.parse(lines[index]).type, payload: JSON.parse(lines[index + 1]) });
   }
 }
 
@@ -41,10 +39,13 @@ const agentDir = mkdtempSync(join(tmpdir(), "pi-web-cat-e2e-"));
 const password = `local-${marker}`;
 const authorization = `Basic ${Buffer.from(`pi:${password}`).toString("base64")}`;
 const log = createWriteStream(join(artifacts, `cat-${mode}.log`));
+const cat = live ? null : await startE2eCatCapture(agentDir);
+const browserItems = () => cat ? cat.receipts.filter(({ channel }) => channel === "browser").flatMap(({ items }) => items) : liveItems;
+const browserEvents = () => browserItems().filter(({ type }) => type === "event").map(({ payload }) => payload);
 const child = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), mode, "-H", "127.0.0.1", "-p", String(port)], {
   cwd: root,
   env: {
-    ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: password,
+    ...process.env, ...cat?.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: password,
     SENTRY_DSN: "", SENTRY_ENVIRONMENT: "test", SENTRY_INSTANCE: "must-not-override-hostname",
     SENTRY_RELEASE: "", SENTRY_AUTH_TOKEN: "", NEXT_TELEMETRY_DISABLED: "1",
   },
@@ -78,14 +79,15 @@ try {
   assert.equal((await fetch(`${base}/api/cat-config`, { headers: { origin: "https://evil.example" } })).status, 403);
 
   browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage();
+  const context = cat ? await cat.newContext(browser) : await browser.newContext();
+  const page = await context.newPage();
   const transmissions = [];
   await page.route("https://cat.tossp.com/**", async (route) => {
     const request = route.request();
     if (request.method() === "POST") {
       assert.equal(request.url(), "https://cat.tossp.com/e");
-      parseEnvelope(request.postDataBuffer());
       if (live) {
+        parseLiveEnvelope(request.postDataBuffer());
         const response = await route.fetch();
         assert.ok(response.ok(), `CAT upload returned HTTP ${response.status()}`);
         transmissions.push(response.status());
@@ -93,7 +95,8 @@ try {
         return;
       }
     }
-    await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    if (cat) await route.fallback();
+    else await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
   });
   page.on("pageerror", () => {}); // The exception below is deliberately uncaught.
   await page.goto(`${base}/login`);
@@ -101,10 +104,11 @@ try {
   const message = `TSGW CAT fixed configuration ${mode} ${marker}`;
   await page.evaluate((text) => { setTimeout(() => { throw new Error(text); }, 0); }, message);
   const receiptDeadline = Date.now() + 30_000;
-  while (!events.some((event) => event.exception?.values?.some((value) => value.value === message)) || (live && transmissions.length === 0)) {
+  while (!browserEvents().some((event) => event.exception?.values?.some((value) => value.value === message)) || (live && transmissions.length === 0)) {
     assert.ok(Date.now() < receiptDeadline, "Timed out waiting for browser error envelope");
     await delay(100);
   }
+  const events = browserEvents();
   for (const event of events) {
     assert.equal(event.tags.instance, hostname());
     assert.equal(event.environment, "test");
@@ -112,13 +116,15 @@ try {
     assert.equal(event.sdk.settings.infer_ip, "auto");
   }
   if (live) {
-    // Live mode also sends one server-side error; receipt must be confirmed via ts_tool → cat.
+    // A missing provider/model pair is now a 400 refusal. Trigger a server fault
+    // in the isolated fixture without starting a session or calling a model.
     const failed = await page.request.post(`${base}/api/agent/new`, {
-      headers: { authorization }, data: { cwd: root, type: "ensure_session", provider: "cat-e2e" },
+      headers: { authorization, "content-type": "application/json" }, data: "null",
     });
     assert.equal(failed.status(), 500);
     await delay(2000);
   }
+  const itemTypes = browserItems().map(({ type }) => type);
   assert.ok(!itemTypes.some((type) => ["transaction", "span", "profile", "log", "trace_metric", "replay_event", "replay_recording"].includes(type)));
   const evidence = { mode, live, marker, instance: hostname(), release: config.release, eventIds: events.map((event) => event.event_id), itemTypes };
   writeFileSync(join(artifacts, `cat-${mode}-evidence.json`), JSON.stringify(evidence, null, 2));
@@ -131,5 +137,9 @@ try {
   await exited;
   clearTimeout(timeout);
   log.end();
-  rmSync(agentDir, { recursive: true, force: true });
+  try {
+    await cat?.close();
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true });
+  }
 }

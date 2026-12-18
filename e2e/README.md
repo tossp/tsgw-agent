@@ -19,7 +19,11 @@ as they do for a user with a model rather than the provider list. Git is require
 the linked-worktree fixture. The synthetic server sets `PI_WEB_SKIP_VERSION_CHECK=1`
 so navigation checks do not depend on the public npm registry or the fork’s
 initial `latest` placeholder; release/channel behavior has separate route and
-release-script tests.
+release-script tests. CAT telemetry from both Node and browser contexts is
+captured locally by the release smoke collector, including the standalone
+terminal, PDF, and agent-switcher checks. The collector checks for transport
+errors after the browser and server exit; it retains envelopes only in memory.
+Service workers retain their normal behavior.
 
 CI runs lint, type checking, and unit tests in one job. A separate job builds
 the application in a clean checkout and runs the same browser tests with
@@ -104,16 +108,17 @@ Coverage:
 The TSGW-only CAT regression is standalone: `node tsgw/cat-monitoring/e2e.mjs`, or
 `E2E_SERVER_MODE=start node tsgw/cat-monitoring/e2e.mjs` in a clean production-build
 checkout. It checks the fixed project DSN, the server hostname, the package release
-and the auth boundary. Browser SDK envelopes are intercepted locally by default;
-server errors are not deliberately triggered. `CAT_E2E_LIVE=1` enables live uploads
+and the auth boundary. Node and browser SDK envelopes are intercepted locally by
+default; server errors are not deliberately triggered. `CAT_E2E_LIVE=1` enables live uploads
 and one server error; verify receipt and source frames through `ts_tool → cat`.
 Do not run it while CAT is upgrading. No model calls are made.
 
 Fork standalone browser entries (run from the project root, without another dev process in the same checkout):
 
+- `node e2e/agent-switcher-model.mjs` checks the Agents panel and model statistics with synthetic sessions.
 - [login2](../tsgw/login2/README.md): `node tsgw/login2/login2.mjs`.
 - [Individual notice dismissal](../tsgw/notice-dismiss/AGENTS.md): `node tsgw/notice-dismiss/e2e.mjs`.
-- [Debug dashboard](../tsgw/debug/DESIGN.md): `E2E_BASE_URL=<existing-dev-server> node tsgw/debug/e2e.mjs`; this one reuses an existing server and never starts a second one.
+- [Debug dashboard](../tsgw/debug/DESIGN.md): `E2E_BASE_URL=http://127.0.0.1:30145 node tsgw/debug/e2e.mjs` uses the [isolated development server](../tsgw/debug/AGENTS.md) on port 30145.
 - [CAT runtime and live-upload boundaries](../tsgw/cat-monitoring/AGENTS.md); [release installation smoke](../tsgw/release/README.md) is a separate clean-build workflow.
 
 Model prompts, live model streaming, and agent execution are outside this suite.

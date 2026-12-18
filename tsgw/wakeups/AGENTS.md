@@ -33,6 +33,7 @@
 | `lib/rpc-manager.ts` | `initializeWakeups()`、`SUBAGENT_CONTROLLER`、`startRpcSession()` | 注入会话查找、严格重开和新建入口。普通会话注册管理工具，侧聊和重开子代理只增加调度工具。 |
 | `lib/subagent-runtime.ts` | `SubagentRuntimeDependencies.wakeupExtension`、`start()` | 启用工具的子代理在启动时获得调度工具，维持原工具和资源范围。 |
 | `lib/side-session.ts` | `sideExecutableToolNames()` | 侧聊边界消息及工具策略允许安排唤醒。直接声明可能使工具列表与父会话不同。 |
+| `e2e/side-session.mjs`、`e2e/run.mjs` | 侧聊浏览器回归检查实际激活的工具声明及单独调度入口，执行权限由宿主策略集成测试核验。 |
 | `lib/side-session.test.mjs`、`lib/rpc-manager-side.integration.test.mjs` | 侧聊工具及边界测试 | 同步新增调度工具的预期，保留写工具和 Chat only 限制。 |
 | `lib/agent-session-wrapper.ts` | abort／`clear_queue` | Stop/Recall 只中止未提交的唤醒准备，常规 SDK 事件不接入唤醒模块。 |
 | `lib/agent-session-wrapper.ts`、`lib/rpc-manager.ts` | `RpcSessionStartOptions.requireExistingSession` 及实际 open 前 | 定时投递严格重开并核对 ID，禁止 SDK 为已删目标创建替代文件；其他调用保持原语义。 |
@@ -42,6 +43,7 @@
 | `app/api/tsgw/wakeups/route.ts`、`[wakeupId]/route.ts` | GET；详情路径 DELETE | 查询统一投影、禁缓存、非法过滤返回 400；DELETE 仅由已有 owner 清理单条已保存终态，未知记录 404、非可清理状态 409、不可写 503，不访问会话。 |
 | `components/AppShell.tsx` | 模块 import、全局顶栏、`activeTopPanel`/`toggleTopPanel`、共享面板槽位 | 接入独立 wakeup 按钮、受控开关及 portal 容器，沿用共享顶面板互斥和布局；任务列表与会话链接由模块渲染。 |
 | `lib/message-display.ts` | `isMessageGroupAnchor()` | 让 wakeup 通知保持独立消息锚点，不改写其他上游分组语义。 |
+| `Dockerfile`、`tsgw/release/pack.mjs` | `runtime`、`verifyPack()` | 验证调度技能同样进入容器和 npm 包。 |
 | `package.json` | `scripts.test`、`files` | 发现 `tsgw/**/*.test.mjs` 并将技能资源包含在包中。 |
 | `AGENTS.md`、`tsgw/AGENTS.md`、`docs/agents/tools.md`、`side-sessions.md`、`subagents.md` | 模块索引 | 记录调度工具可见范围和上游差异，链接模块规则。 |
 | `docs/tsgw-wakeups-design.md` | 当前设计 | 维护用户目标、数据流、状态语义与设计限制。 |

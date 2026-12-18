@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { startE2eCatCapture } from "../tsgw/cat-monitoring/e2e-isolation.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -106,6 +107,8 @@ writeFileSync(
 );
 
 let server;
+let serverExited;
+let cat;
 let browser;
 const serverLog = createWriteStream(join(artifacts, "pdf-server.log"));
 
@@ -147,15 +150,17 @@ try {
   await new Promise((resolve, reject) => probe.close((error) => (error ? reject(error) : resolve())));
   const base = `http://127.0.0.1:${port}`;
 
+  cat = await startE2eCatCapture(agentDir);
   server = spawn(
     process.execPath,
     [join(root, "node_modules/next/dist/bin/next"), mode, "-H", "127.0.0.1", "-p", String(port)],
     {
       cwd: root,
-      env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1" },
+      env: { ...process.env, ...cat.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  serverExited = once(server, "exit");
   server.stdout.pipe(serverLog, { end: false });
   server.stderr.pipe(serverLog, { end: false });
 
@@ -171,7 +176,7 @@ try {
   // The headless shell has no PDF viewer (it downloads the file instead), so the
   // full Chromium build is required to observe the page the viewer lands on.
   browser = await chromium.launch({ channel: "chromium" });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
+  const context = await cat.newContext(browser, { viewport: { width: 1280, height: 800 }, locale: "en-US" });
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
   const errors = [];
@@ -208,5 +213,11 @@ try {
   console.log("\nAll PDF page-fragment checks passed.");
 } finally {
   await browser?.close().catch(() => {});
-  server?.kill("SIGTERM");
+  if (server && server.exitCode === null && server.signalCode === null) {
+    server.kill("SIGTERM");
+    const forceKill = setTimeout(() => server.kill("SIGKILL"), 10_000);
+    await serverExited;
+    clearTimeout(forceKill);
+  }
+  await cat?.close();
 }
