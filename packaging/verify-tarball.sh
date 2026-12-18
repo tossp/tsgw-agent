@@ -10,16 +10,17 @@ if [[ "$(find . -type f -name '*.tgz')" != "./$filename" ]]; then
   exit 1
 fi
 
-if command -v sha256sum >/dev/null; then
-  checksum="$(sha256sum "$filename")"
-else
-  checksum="$(shasum -a 256 "$filename")"
-fi
-# pack.mjs writes one SHA256SUMS entry for this exact tarball.
-if [[ "$checksum" != "$(< SHA256SUMS)" ]]; then
-  echo "SHA256SUMS does not match $filename" >&2
-  exit 1
-fi
+# Git Bash may mark binary files with '*'. Compare against pack.mjs's
+# canonical manifest instead of comparing platform-specific CLI output.
+node -e '
+  const { createHash } = require("node:crypto");
+  const { readFileSync } = require("node:fs");
+  const filename = process.argv[1];
+  const digest = createHash("sha256").update(readFileSync(filename)).digest("hex");
+  if (readFileSync("SHA256SUMS", "utf8").trimEnd() !== `${digest}  ${filename}`) {
+    throw new Error(`SHA256SUMS does not match ${filename}`);
+  }
+' "$filename"
 
 tar -xOzf "$filename" package/package.json | node -e '
   const assert = require("node:assert/strict");
