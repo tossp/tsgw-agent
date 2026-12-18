@@ -11,13 +11,15 @@ Adds an individual close button and a stable callback to remove exactly one noti
 
 共享 `NoticeShelf` 卡片使用本地化 Close 按钮，触控目标为 44px。`dismissNotice(id)` 通过既有 reducer 仅移除目标卡片，从 pending notices 补位，并且仅当暂停属于该卡片时清除暂停。自动过期、hover/focus 暂停及通知内容保持不变。
 
-根 [模块索引](../AGENTS.md)与 [sessions 主题索引](../../docs/agents/sessions.md#targeted-notice-dismissal)指向本模块。浏览器回归在同目录 `e2e.mjs`，用夹具扩展的真实 `ctx.ui.notify` 生成通知卡，不依赖消息用量按钮或其他模块。
+根 [模块索引](../AGENTS.md)、[chat-transcript 主题索引](../../docs/agents/chat-transcript.md#targeted-notice-dismissal)和 [E2E 入口](../../e2e/README.md)指向本模块。浏览器回归在同目录 `e2e.mjs`，用夹具扩展的真实 `ctx.ui.notify` 生成通知卡，不依赖消息用量按钮或其他模块。
 
 ## External integration inventory
 | File / function | Integration |
 | --- | --- |
-| `hooks/useNoticeQueue.ts` / notice controls | Calls `useNoticeDismiss` with the upstream queue reducer dispatch and pause setter. `useAgentSession()` passes `dismissNotice` through with the other notice controls. |
-| `components/ChatWindow.tsx` / NoticeShelf | Imports `NoticeDismissButton`, takes `dismissNotice` from the existing session hook, passes it as `onDismiss` to the shelf and renders the button with the existing notice id. Keep the shelf inside the transcript box above the composer so it cannot cover the input. |
+| `hooks/useNoticeQueue.ts` / `useNoticeQueue()` | Imports the dedicated `useNoticeDismiss` hook and calls it with the upstream queue reducer dispatch and pause setter; returns `dismissNotice` alongside the existing notice controls. |
+| `hooks/useAgentSession.ts` / `useAgentSession()` | Reads `dismissNotice` from `useNoticeQueue()` and passes it through in the returned session controls. |
+| `components/ChatWindow.tsx` / `ChatWindow()`, `NoticeShelf()` | Imports `NoticeDismissButton`, takes `dismissNotice` from the existing session hook, passes it as `onDismiss` to the shelf and renders the button with the existing notice id. Keep the shelf inside the transcript box above the composer so it cannot cover the input. |
+| `docs/agents/chat-transcript.md` / Targeted notice dismissal, `e2e/README.md` / fork standalone browser entries, `tsgw/AGENTS.md` / module index | Thin links to the module rules and browser regression. |
 
 ## Host dependencies and upgrade checks
 Keep the reducer's `remove` action, refill behavior and React dispatcher identities. Do not copy the upstream notice shelf or reducer into the fork module. Use the existing `chat.close` translation and preserve button geometry and accessibility. `splitNoticeLinks` keeps URLs clickable within text parts (and terminal art unchanged); retain those links and their focus/hover pause behavior alongside the added close button. All session-ending, fork-draft and tool-clock wiring in ChatWindow stays upstream-owned.
