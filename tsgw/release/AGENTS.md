@@ -2,9 +2,10 @@
 
 ## 范围与入口
 
-本模块集中维护 fork 的版本派生、打包校验、安装冒烟、发布工作流契约测试，以及 CLI/Web 共用的包身份和更新通道规则。保持既有发布、安装及更新行为。操作说明见 [README.md](README.md)，CAT 归档与独立补传见 [BUILD.md](../cat-monitoring/BUILD.md)。
+本模块集中维护 fork 的版本派生、打包校验、安装冒烟、发布工作流契约测试，以及 CLI/Web 共用的包身份和更新通道规则。`tsgw` 是唯一正式发布分支，`latest` 和 `next` 指向同一个 npm 版本。操作说明见 [README.md](README.md)，CAT 归档与独立补传见 [BUILD.md](../cat-monitoring/BUILD.md)。
 
 - `version.mjs`：`deriveRelease()`、`prepareVersion()`；默认以调用者工作目录为项目根，仅 CI 赋值版本字段。
+- `verify-version.mjs`、`verify-artifact.mjs`、`publish-guard.mjs` 分别核验 CI 版本改动、发布产物与提交身份、registry 状态及防降级条件。
 - `mirror.mjs`：独立验收官方 npm 与国内镜像，按需发一次同步请求，并回读标签、版本和完整性。运行仅依赖 Node 和仓库 manifest。
 - `pack.mjs`：`verifyPack()`、`readPackResult()`、`packRelease()`；校验生产构建和包内容，生成原有归档与摘要。
 - `smoke.mjs`：安装已打包产物，在独立临时 prefix 中验证 CLI、生产启动、登录和原生终端；`terminal-output.mjs` 重组 SSE 输出。
@@ -12,7 +13,7 @@
 - `smoke-lifecycle.mjs`：记录服务退出码/信号和主动关闭状态，收尾本次独立 CLI/Next 组，逐项复核 PID/PTY/端口并统一执行 smoke 成功判定。非预期晚期退出不能变成成功；leader 已退出也仍清理其组。
 - `smoke-cat.mjs` / `smoke-cat-preload.cjs`：仅验收进程的回环收集器、Node 原生 HTTP/fetch 重定向、DNS 漏网失败记录和浏览器 context 路由；原始 envelope 只在内存中，不改产物/固定 DSN/默认监控。
 - `smoke-isolation.test.mjs`：真实 Node SDK 默认 transport、未捕获异常退出码、环境及漏网失败封闭回归；`smoke-install-scripts.test.mjs` 核验当前 npm 的真实 matcher，并离线安装无依赖合成 tgz 验证 postinstall；`smoke-lifecycle.test.mjs` 使用真实晚期退出、独立组与持端口子进程验证清理及最终成功判定。`smoke-browser-regression.mjs` 为真实 browser-init/Next SDK 的独立 Chromium 回归，不由需要先装浏览器的普通源测试入口隐式执行。
-- `index.js` / `index.d.ts`：原生 CommonJS 公共 API（外部使用模块根路径或显式 `index.js`，不保留旧文件转发壳）；包身份、SemVer、`next` / `latest` 通道、注册表元数据与源码链接。JS 保持原生 CommonJS，根 manifest 固定从 `../../package.json` 加载，不依赖 cwd、TypeScript 转译或 Next 编译。
+- `index.js` / `index.d.ts`：原生 CommonJS 公共 API（外部使用模块根路径或显式 `index.js`，不保留旧文件转发壳）；包身份、SemVer、统一的 `latest` 更新检查、注册表元数据与源码链接。JS 保持原生 CommonJS，根 manifest 固定从 `../../package.json` 加载，不依赖 cwd、TypeScript 转译或 Next 编译。
 - `*.test.mjs`：真实实现、工作流内联脚本及临时 fixture 测试；不向 npm/CAT 发布或请求真实镜像同步。
 
 CAT 归档和补传属于 `../cat-monitoring/`；登录与 Playwright 登录辅助属于 `../login2/`。上游容器发布 job、触发条件、权限、OIDC、并发、网络参数和凭据边界保持原行为；Docker runtime 补齐 fork 运行期资源。不提供旧路径兼容空壳。
@@ -25,9 +26,10 @@ CAT 归档和补传属于 `../cat-monitoring/`；登录与 Playwright 登录辅�
 | `bin/pi-web-update.js`：`fetchLatestVersion()`、`getInstallKind()`、`runNpmInstall()`、`runUpdate()` | 以当前包和通道检查及安装更新；仅解析 npm 全局根的链接，拒绝链接到源码的包自动更新；保留上游 `realpathOrSelf()`、npm 调用、运行状态与 npx 守卫 |
 | `bin/run-records.js`：`isRecordProcess()` | launcher 在 POSIX 增加 `tsgw-agent` 识别，保留 `pi-web`、Next 子进程和 Windows 判定 |
 | `app/api/app-update/route.ts`：`NPM_LATEST_URL`、`fetchLatestVersion()` | Web 更新端点以本模块选择包及通道，使用上游刷新缓存、超时及响应契约；`PI_OFFLINE` 或 `PI_WEB_SKIP_VERSION_CHECK=1` 时跳过请求 |
-| `lib/pi-web-options.test.mjs`、`lib/pi-web-cli-commands.test.mjs` | CLI 名称随 manifest；宿主保留安装方式与更新决策测试，本模块 `release.test.mjs` 验证预览通道、版本比较和真实全局根链接及源码包链接场景 |
+| `lib/pi-web-options.test.mjs`、`lib/pi-web-cli-commands.test.mjs` | CLI 名称随 manifest；宿主保留安装方式与更新决策测试，本模块 `release.test.mjs` 验证稳定版更新、版本比较和真实全局根链接及源码包链接场景 |
 | `.github/workflows/publish.yml`：`jobs.npm.if` | 上游 npm job 只允许 `agegr/pi-web`；保留 `check-tag` 和 `container` job |
-| `.github/workflows/tsgw-npm.yml`：新 workflow 的 `build`、`publish`、`mirror`、`cat-upload` job | fork 独立预览／稳定渠道、源测试、版本派生、打包、安装冒烟、产物完整性、发布守卫及 OIDC；`Release helper tests` 逐模块确认 release/CAT 测试非空再显式运行；仅发布成功后启动独立镜像验收，CAT 归档和补传沿各自 job 边界 |
+| `.github/workflows/tsgw-npm.yml`：`build`、`publish`、`alias`、`mirror`、`cat-upload` job | `0.1.<run_number>` 单版本双标签、源测试、版本派生、打包、安装冒烟、产物完整性、发布守卫及 OIDC；`Release helper tests` 逐模块确认 release/CAT 测试非空再显式运行；仅发布成功后启动独立镜像验收，CAT 归档和补传沿各自 job 边界 |
+| `.github/workflows/tsgw-npm.yml` 的 `macos`、`windows`、`desktop-release` | 复用 npm 包并校验四个 zip，发布同提交的 GitHub Release。桌面工作流、打包脚本、启动器、资源及升级检查见[桌面接入清单](desktop.md) |
 | `.github/workflows/tsgw-npm-bootstrap.yml`：新 `stage` job | 新包初始化使用已验收 artifact、精确身份校验和临时凭据一次性暂存，独立于日常 OIDC 发布 |
 | `Dockerfile`：`runtime` stage 的 `COPY`、`RUN` | 定向补齐 CLI/CAT 原始入口及两模块技能资源；以最终镜像的非 root 用户、生产依赖执行 CLI `--version`、Next 生产配置加载和技能文件检查 |
 | `package.json`：包身份、源版本、`bin`、`publishConfig`、`files`、`scripts.test` | 源代码持久化 `tsgw-agent` 包与命令名、仓库链接及独立版本；原始运行时文件与模块正式文档入包；`npm test` 发现 release 在内的全部模块 |
@@ -37,7 +39,7 @@ CAT 归档和补传属于 `../cat-monitoring/`；登录与 Playwright 登录辅�
 | `tsgw/AGENTS.md`：公共入口、文档与测试发现约定 | 常规测试覆盖全部模块，CI 对 release 与 CAT 另保留显式非空测试入口 |
 | 根 `README.md`、`AGENTS.md`、`e2e/README.md` | fork 包名、安装通道、发布说明与测试入口的索引；保留上游文档正文，登录与 CAT 说明链接对应模块 |
 
-上游 `lib/app-update.ts` 及 `lib/app-update.test.mjs` 原样保留，fork 的同通道 SemVer 行为由本模块负责。
+上游 `lib/app-update.ts` 及 `lib/app-update.test.mjs` 原样保留，fork 的稳定版 SemVer 行为由本模块负责。
 
 ## 宿主依赖与打包约束
 
@@ -75,6 +77,6 @@ node bin/pi-web.js --version
 node bin/pi-web.js --help
 ```
 
-验收要求：上述测试保留既有发布契约与真实行为保障；同通道更新、异常元数据拒绝、发布保护与包内原始 helper 校验通过。`npm test` 不排除 release，CI 同时显式执行 release 与 CAT，不能用单一入口通过冒充全部验证完成。
+验收要求：上述测试保留既有发布契约与真实行为保障；稳定版更新、双标签验收、异常元数据拒绝、发布保护与包内原始 helper 校验通过。`npm test` 不排除 release，CI 同时显式执行 release 与 CAT，不能用单一入口通过冒充全部验证完成。
 
 开发工作树不执行 build。真实打包安装冒烟、发布、部署或提交需对应授权；完整生产安装验收使用干净 CI/隔离环境。验证流程与发布结果核验见 [README.md](README.md)，CAT 收尾见 [BUILD.md](../cat-monitoring/BUILD.md)，不另建台账。

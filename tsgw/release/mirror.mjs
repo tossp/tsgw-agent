@@ -11,14 +11,15 @@ const SYNC = `https://registry-direct.npmmirror.com/-/package/${PACKAGE_NAME}/sy
 const POLL_INTERVAL_MS = 30_000;
 
 export async function verifyMirror({ version, tag, request = fetch, wait = delay }) {
-  if (!version || (tag !== "next" && tag !== "latest")) throw new Error("Expected a release version and next or latest tag");
+  if (!/^0\.1\.[1-9][0-9]*$/.test(version) || tag !== "latest") throw new Error("Expected a 0.1.<run> release version and latest tag");
 
-  const read = (url) => readRegistry(url, version, tag, request);
-  const official = await poll(() => read(OFFICIAL), (state) => state.tag === version && !!state.integrity, 31, wait);
+  const read = (url) => readRegistry(url, version, request);
+  const hasRelease = (state) => state.latest === version && state.next === version && !!state.integrity;
+  const official = await poll(() => read(OFFICIAL), hasRelease, 31, wait);
   if (!official.ready) return { status: "official-unverified", detail: official.state.detail };
 
   const { integrity } = official.state;
-  const matches = (state) => state.tag === version && state.integrity === integrity;
+  const matches = (state) => hasRelease(state) && state.integrity === integrity;
   // The mirror may follow the npm change stream before an explicit sync finishes.
   const initial = await poll(() => read(MIRROR), matches, 3, wait);
   if (initial.ready) return { status: "verified", detail: "Already current" };
@@ -47,7 +48,7 @@ async function poll(read, matches, attempts, wait) {
   return { ready: false, state };
 }
 
-async function readRegistry(url, version, tag, request) {
+async function readRegistry(url, version, request) {
   try {
     const response = await request(url, {
       headers: { Accept: "application/vnd.npm.install-v1+json", "Cache-Control": "no-cache" },
@@ -56,13 +57,15 @@ async function readRegistry(url, version, tag, request) {
     });
     if (!response.ok) return { readable: response.status === 404, detail: `Registry returned HTTP ${response.status}` };
     const data = await response.json();
-    const taggedVersion = data["dist-tags"]?.[tag];
+    const latest = data["dist-tags"]?.latest;
+    const next = data["dist-tags"]?.next;
     const integrity = data.versions?.[version]?.dist?.integrity;
     return {
       readable: true,
-      tag: taggedVersion,
+      latest,
+      next,
       integrity: typeof integrity === "string" ? integrity : undefined,
-      detail: `${tag}=${taggedVersion ?? "missing"}, ${version} integrity=${integrity ?? "missing"}`,
+      detail: `latest=${latest ?? "missing"}, next=${next ?? "missing"}, ${version} integrity=${integrity ?? "missing"}`,
     };
   } catch (error) {
     return { readable: false, detail: `Registry read failed (${error.message})` };

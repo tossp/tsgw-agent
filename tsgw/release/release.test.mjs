@@ -3,10 +3,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { deriveRelease, prepareVersion } from "./version.mjs";
-import { readPackResult, verifyPack } from "./pack.mjs";
+import { packRelease, readPackResult, verifyPack } from "./pack.mjs";
 import { createTerminalOutput } from "./terminal-output.mjs";
 
 const require = createRequire(import.meta.url);
@@ -17,6 +17,7 @@ const { getInstallKind, runUpdate } = require("../../bin/pi-web-update.js");
 const records = require("../../bin/run-records.js");
 const sha = "0123456789abcdef0123456789abcdef01234567";
 const input = { base: "0.1.0", ref: "refs/heads/tsgw", sha, run: "42", attempt: "1" };
+const legacyPreview = "0.1.0-dev.42.1.g0123456789ab";
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), "tsgw-release-test-"));
@@ -45,22 +46,23 @@ test("fork identity, lockfile and CLI name are persisted in project source", () 
   assert.deepEqual(lock.packages[""].dependencies, manifest.dependencies);
 });
 
-test("tsgw pushes derive unique next versions without changing latest", () => {
-  assert.deepEqual(deriveRelease(input), { version: "0.1.0-dev.42.1.g0123456789ab", tag: "next" });
-  assert.equal(deriveRelease({ ...input, attempt: "2" }).version, "0.1.0-dev.42.2.g0123456789ab");
-  assert.equal(deriveRelease({ ...input, run: "43" }).version, "0.1.0-dev.43.1.g0123456789ab");
+test("tsgw pushes derive the same latest version for every attempt of a workflow run", () => {
+  assert.deepEqual(deriveRelease(input), { version: "0.1.42", tag: "latest", sha });
+  assert.deepEqual(deriveRelease({ ...input, attempt: "2" }), deriveRelease(input));
+  assert.deepEqual(deriveRelease({ ...input, attempt: undefined }), deriveRelease(input));
+  assert.equal(deriveRelease({ ...input, run: "43" }).version, "0.1.43");
 });
 
-test("stable releases require a matching stable tag on the tsgw history", () => {
-  assert.deepEqual(deriveRelease({ ...input, ref: "refs/tags/v0.1.0", onBranch: true }), { version: "0.1.0", tag: "latest" });
+test("only the tsgw branch can derive a release version", () => {
   for (const override of [
-    { ref: "refs/heads/main" }, { ref: "refs/tags/v9.0.0", onBranch: true },
-    { ref: "refs/tags/v0.1.0", onBranch: false }, { base: "0.1.0-beta.1" },
-    { ref: "refs/tags/v0.1.0-rc.1", onBranch: true }, { run: "0" }, { attempt: "" }, { sha: "invalid" },
+    { ref: "refs/heads/main" }, { ref: "refs/tags/v9.0.0" },
+    { ref: "refs/tags/v0.1.0", onBranch: true }, { base: "0.1.0-beta.1" },
+    { ref: "refs/tags/v0.1.0-rc.1" }, { run: "0" }, { run: "01" }, { run: "" },
+    { run: "9007199254740992" }, { sha: "invalid" },
   ]) assert.throws(() => deriveRelease({ ...input, ...override }));
 });
 
-test("version preparation changes only release versions and verifies the actual git ancestry", (t) => {
+test("version preparation changes only release versions and verifies the checkout SHA", (t) => {
   const root = fixture(t);
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const source = { name: manifest.name, version: "0.1.0", bin: manifest.bin };
@@ -73,60 +75,58 @@ test("version preparation changes only release versions and verifies the actual 
   git("init", "--initial-branch=tsgw");
   git("add", "package.json", "package-lock.json");
   git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "-m", "fixture");
-  git("update-ref", "refs/remotes/origin/tsgw", "HEAD");
   const env = { GITHUB_REPOSITORY: "tossp/tsgw-agent", GITHUB_SHA: git("rev-parse", "HEAD"),
     GITHUB_REF: "refs/heads/tsgw", GITHUB_RUN_NUMBER: "9", GITHUB_RUN_ATTEMPT: "1", GITHUB_OUTPUT: join(root, "outputs") };
-  const preview = prepareVersion(root, env);
-  assert.equal(preview.tag, "next");
-  assert.match(readFileSync(env.GITHUB_OUTPUT, "utf8"), /tag=next/);
+  const prepared = prepareVersion(root, env);
+  assert.deepEqual(prepared, { version: "0.1.9", tag: "latest", sha: env.GITHUB_SHA });
+  assert.equal(readFileSync(env.GITHUB_OUTPUT, "utf8"), `version=0.1.9\ntag=latest\nsha=${env.GITHUB_SHA}\n`);
   const actual = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  assert.deepEqual(actual, { ...source, version: preview.version });
+  assert.deepEqual(actual, { ...source, version: prepared.version });
   const actualLock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
-  assert.deepEqual(actualLock, { ...sourceLock, version: preview.version, packages: { "": actual } });
+  assert.deepEqual(actualLock, { ...sourceLock, version: prepared.version, packages: { "": actual } });
   reset();
-  assert.deepEqual(prepareVersion(root, { ...env, GITHUB_REF: "refs/tags/v0.1.0" }), { version: "0.1.0", tag: "latest" });
+  assert.deepEqual(prepareVersion(root, { ...env, GITHUB_RUN_ATTEMPT: "2" }), prepared);
+  reset();
+  assert.throws(() => prepareVersion(root, { ...env, GITHUB_REF: "refs/tags/v0.1.0" }));
   assert.throws(() => prepareVersion(root, { ...env, GITHUB_REPOSITORY: "other/fork" }));
   assert.throws(() => prepareVersion(root, { ...env, GITHUB_SHA: sha }));
-  git("checkout", "--orphan", "unrelated");
-  git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "--allow-empty", "-m", "unrelated");
-  assert.throws(() => prepareVersion(root, { ...env, GITHUB_REF: "refs/tags/v0.1.0", GITHUB_SHA: git("rev-parse", "HEAD") }));
+  assert.deepEqual(JSON.parse(readFileSync(join(root, "package.json"), "utf8")), source);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")), sourceLock);
 });
 
-test("installed web and CLI updates stay on their own package and channel", () => {
+test("installed web and CLI updates use latest for both legacy and new versions", () => {
   assert.equal(release.PACKAGE_NAME, manifest.name);
   assert.equal(release.COMMAND_NAME, "tsgw-agent");
-  assert.equal(release.getReleaseChannel("0.1.0"), "latest");
-  const preview = deriveRelease(input).version;
-  assert.equal(release.getReleaseChannel(preview), "next");
-  for (const [version, tag] of [["0.1.0", "latest"], [preview, "next"]]) {
+  for (const version of ["0.1.0", legacyPreview, deriveRelease(input).version]) {
+    assert.equal(release.getReleaseChannel(version), "latest");
     const url = new URL(release.getNpmLatestUrl(version));
-    assert.equal(decodeURIComponent(url.pathname), `/tsgw-agent/${tag}`);
+    assert.equal(decodeURIComponent(url.pathname), "/tsgw-agent/latest");
+    assert.equal(release.getReleaseUrl(version), "https://github.com/tossp/tsgw-agent/tree/tsgw");
+    assert.equal(release.isNewerReleaseVersion("0.1.43", version), true);
   }
-  assert.equal(release.isNewerReleaseVersion("0.1.1", "0.1.0"), true);
-  assert.equal(release.isNewerReleaseVersion("0.1.0-dev.43.1.g0123456789ab", preview), true);
-  assert.equal(release.isNewerReleaseVersion("0.1.1", preview), false);
-  assert.equal(release.isNewerReleaseVersion(preview, "0.1.0"), false);
-  assert.equal(release.isNewerReleaseVersion("garbage", preview), false);
-  assert.equal(release.getReleaseUrl("0.1.0"), "https://github.com/tossp/tsgw-agent/tree/v0.1.0");
-  assert.equal(release.getReleaseUrl(preview), "https://github.com/tossp/tsgw-agent/tree/tsgw");
+  assert.equal(release.isNewerReleaseVersion("0.1.42", "0.1.42"), false);
+  assert.equal(release.isNewerReleaseVersion("0.1.41", "0.1.42"), false);
+  assert.equal(release.isNewerReleaseVersion(legacyPreview, "0.1.0"), false);
+  assert.equal(release.isNewerReleaseVersion("garbage", legacyPreview), false);
   assert.equal(release.getReleaseUrl("invalid"), null);
 });
 
-test("preview CLI checks next and refuses to install a stable or upstream package", async (t) => {
+test("legacy preview CLI checks latest and can install a new branch release", async (t) => {
   const requests = [];
   t.mock.method(globalThis, "fetch", async (url) => {
     requests.push(decodeURIComponent(new URL(url).pathname));
-    return Response.json({ name: manifest.name, version: "0.1.0-dev.43.1.g0123456789ab" });
+    return Response.json({ name: manifest.name, version: "0.1.43" });
   });
   const logs = [];
-  const base = { currentVersion: deriveRelease(input).version, check: true, pkgDir: "/fixture",
+  const base = { currentVersion: legacyPreview, check: true, pkgDir: "/npm/tsgw-agent",
+    getNpmRoot: () => "/npm", realpath: (path) => path,
     listRecords: () => [], formatRecord: () => "", log: (message) => logs.push(message), error: () => {} };
   assert.equal(await runUpdate(base), 0);
-  assert.deepEqual(requests, ["/tsgw-agent/next"]);
+  assert.deepEqual(requests, ["/tsgw-agent/latest"]);
   assert.match(logs[0], /^tsgw-agent .* is available/);
-  let installed = false;
-  await runUpdate({ ...base, check: false, fetchLatest: async () => "0.2.0", install: () => { installed = true; } });
-  assert.equal(installed, false);
+  const installs = [];
+  assert.equal(await runUpdate({ ...base, check: false, install: (version) => { installs.push(version); return 0; } }), 0);
+  assert.deepEqual(installs, ["0.1.43"]);
   assert.equal(getInstallKind({ pkgDir: "/npm/@agegr/pi-web", npmRoot: "/npm", realpath: (path) => path }), "other");
   assert.equal(getInstallKind({ pkgDir: "/npm/tsgw-agent", npmRoot: "/npm", realpath: (path) => path }), "global");
   assert.equal(getInstallKind({ pkgDir: "/npm/@tossp/tsgw-agent", npmRoot: "/npm", realpath: (path) => path }), "other");
@@ -164,12 +164,13 @@ test("update accepts a linked npm root but refuses a linked source package", asy
   assert.deepEqual(installs, ["0.12.0"]);
 });
 
-test("update metadata rejects a different package, invalid versions and cross-channel responses", async (t) => {
-  assert.equal(release.readReleaseVersion({ name: manifest.name, version: "0.2.0" }, "0.1.0"), "0.2.0");
+test("update metadata rejects a different package, invalid versions and prerelease responses", async (t) => {
+  assert.equal(release.readReleaseVersion({ name: manifest.name, version: "0.1.43" }, "0.1.0"), "0.1.43");
+  assert.equal(release.readReleaseVersion({ name: manifest.name, version: "0.1.43" }, legacyPreview), "0.1.43");
   for (const metadata of [
     { name: "@agegr/pi-web", version: "99.0.0" }, { version: "0.2.0" },
     { name: "@tossp/tsgw-agent", version: "0.2.0" },
-    { name: manifest.name, version: deriveRelease(input).version }, { name: manifest.name, version: "invalid" },
+    { name: manifest.name, version: legacyPreview }, { name: manifest.name, version: "invalid" },
   ]) assert.throws(() => release.readReleaseVersion(metadata, "0.1.0"));
   t.mock.method(globalThis, "fetch", async () => Response.json({ name: "@agegr/pi-web", version: "99.0.0" }));
   const errors = [];
@@ -205,8 +206,31 @@ test("npm pack JSON accepts both npm 11 arrays and npm 12 keyed objects", () => 
   assert.throws(() => readPackResult({ first: result, second: result }));
 });
 
+test("pack metadata records latest and the full checkout SHA", (t) => {
+  const directory = fixture(t);
+  const root = join(directory, "source");
+  const out = join(directory, "artifact");
+  mkdirSync(root);
+  for (const path of files) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), "fixture\n");
+  }
+  const { name, bin, repository, publishConfig } = manifest;
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name, version: "0.1.42", bin, repository, publishConfig, files }));
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "--initial-branch=tsgw");
+  git("add", ".");
+  git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "-m", "fixture");
+  const result = packRelease(out, root);
+  assert.deepEqual(JSON.parse(readFileSync(join(out, "release.json"), "utf8")), {
+    version: "0.1.42", tag: "latest", files: files.length, sha: git("rev-parse", "HEAD"), filename: "tsgw-agent-0.1.42.tgz",
+  });
+  assert.equal(result.sha, git("rev-parse", "HEAD"));
+});
+
 test("packing requires login2 routes, generated assets and license without dev data", () => {
-  assert.equal(verifyPack(manifest, files).tag, "latest");
+  assert.deepEqual(verifyPack({ ...manifest, version: "0.1.42" }, files), { version: "0.1.42", tag: "latest", files: files.length });
+  assert.throws(() => verifyPack({ ...manifest, version: legacyPreview }, files));
   for (const path of [".env.local", ".npmrc", "public/.env", ".git/config", ".next/dev/server.js", ".next/cache/cache", ".next/server/route-cache/foo", ".next/server/chunks/page.js.map", ".next/build.log", "public/private.key", "public/id_rsa", "public/credentials.json", "public/service-account.json", "bin/.aws/config", "public/cert.p12"]) {
     assert.throws(() => verifyPack(manifest, [...files, path]), undefined, path);
   }

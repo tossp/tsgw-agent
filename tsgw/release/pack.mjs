@@ -4,11 +4,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { getReleaseChannel, isReleaseVersion } from "./index.js";
+import { isReleaseVersion } from "./index.js";
+import semver from "semver";
 
 export function verifyPack(manifest, files) {
   assert.equal(manifest.name, "tsgw-agent");
-  assert.ok(isReleaseVersion(manifest.version), "Invalid package version");
+  assert.ok(isReleaseVersion(manifest.version) && !semver.prerelease(manifest.version), "Invalid package version");
   assert.deepEqual(manifest.bin, { "tsgw-agent": "bin/pi-web.js" });
   assert.equal(manifest.repository.url, "git+https://github.com/tossp/tsgw-agent.git");
   assert.equal(manifest.publishConfig.access, "public");
@@ -29,7 +30,7 @@ export function verifyPack(manifest, files) {
     assert.doesNotMatch(path, /\.(?:pem|key|p12|pfx)$/i, `Private key material: ${path}`);
     assert.doesNotMatch(path, /(^|\/)(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials(?:\.json)?|auth\.json|service[-_]account(?:[-_]key)?\.json|\.ssh|\.aws)(?:\/|$)/i, `Credential file: ${path}`);
   }
-  return { version: manifest.version, tag: getReleaseChannel(manifest.version), files: paths.size };
+  return { version: manifest.version, tag: "latest", files: paths.size };
 }
 
 export function readPackResult(result) {
@@ -53,14 +54,16 @@ export function packRelease(destination, root = process.cwd()) {
   }));
   const preview = readPackResult(npm("pack", "--dry-run", "--json", "--ignore-scripts"));
   const metadata = verifyPack(manifest, preview.files);
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  assert.match(sha, /^[a-f0-9]{40}$/, "Expected the full commit SHA");
   const packed = readPackResult(npm("pack", "--json", "--ignore-scripts", "--pack-destination", out));
   verifyPack(manifest, packed.files);
   assert.equal(packed.filename, `tsgw-agent-${manifest.version}.tgz`);
   const tarball = resolve(out, packed.filename);
   const digest = createHash("sha256").update(readFileSync(tarball)).digest("hex");
   writeFileSync(resolve(out, "SHA256SUMS"), `${digest}  ${packed.filename}\n`);
-  writeFileSync(resolve(out, "release.json"), `${JSON.stringify({ ...metadata, filename: packed.filename }, null, 2)}\n`);
-  return { ...metadata, tarball, sha256: digest };
+  writeFileSync(resolve(out, "release.json"), `${JSON.stringify({ ...metadata, sha, filename: packed.filename }, null, 2)}\n`);
+  return { ...metadata, sha, tarball, sha256: digest };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

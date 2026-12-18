@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build Pi Web for Windows: bundled Node.js + the pi-web npm package + the tray
+# Build TSGW Agent for Windows: bundled Node.js + the tsgw-agent npm package + the tray
 # launcher (launcher/, C# for .NET Framework 4.8), zipped as
-# out/Pi-Web-windows-<arch>.zip with one folder, "Pi Web", inside. Like the
+# out/TSGW-Agent-windows-<arch>.zip with one folder, "TSGW Agent", inside. Like the
 # macOS zip, the name carries no version (releases/latest/download/<name>).
 #
 #   packaging/windows/build-app.sh
@@ -28,7 +28,7 @@ node_version="${NODE_VERSION:-$(tr -d '[:space:]' < "$here/../node-version")}"
 out="$here/out"
 work="$out/work-$arch"
 stage="$work/stage"
-root="$stage/Pi Web"
+root="$stage/TSGW Agent"
 payload="$root/payload"
 
 rm -rf "$work"
@@ -57,9 +57,9 @@ if [[ -n "${PI_WEB_TARBALL:-}" ]]; then
   spec="$(cd "$(dirname "$PI_WEB_TARBALL")" && pwd)/$(basename "$PI_WEB_TARBALL")"
   version="$(tar -xOzf "$spec" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
 else
-  spec="@agegr/pi-web@$version"
+  spec="tsgw-agent@$version"
 fi
-echo "==> @agegr/pi-web@$version"
+echo "==> tsgw-agent@$version"
 echo '{"private":true}' > "$payload/app/package.json"
 # The host's npm, told the target: it picks the Windows native packages
 # (next-swc, sharp) whatever system builds this.
@@ -78,8 +78,8 @@ find "$payload" \( -name "*.map" -o -name "._*" \) -type f -delete
 # (a loose HISTORY* took caniuse-lite's features/history.js) (about a third of
 # the files: fewer to unzip, copy and delete). pi's own packages stay whole:
 # pi points the model at its README, docs and examples (getReadmePath,
-# getDocsPath), and pi-web is the app itself. Licenses stay everywhere.
-find "$payload" \( -path "*/node_modules/@earendil-works" -o -path "*/node_modules/@agegr" \) -prune -o \
+# getDocsPath), and tsgw-agent is the app itself. Licenses stay everywhere.
+find "$payload" \( -path "*/node_modules/@earendil-works" -o -path "*/node_modules/tsgw-agent" \) -prune -o \
   -type f \( -name "*.d.ts" -o -name "*.d.mts" -o -name "*.d.cts" \
     -o -iname "README" -o -iname "README.md" -o -iname "README.markdown" -o -iname "README.txt" \
     -o -iname "CHANGELOG" -o -iname "CHANGELOG.md" -o -iname "CHANGELOG.markdown" -o -iname "CHANGELOG.txt" \
@@ -90,14 +90,14 @@ after="$(du -sk "$payload" | cut -f1)"
 echo "    $((before / 1024)) MB -> $((after / 1024)) MB"
 
 # Explorer's own unzip gives up on paths over 260 characters. Leave room for
-# C:\Users\<name>\Downloads\Pi-Web-windows-x64\ in front of "Pi Web\...".
+# C:\Users\<name>\Downloads\TSGW-Agent-windows-x64\ in front of "TSGW Agent\...".
 longest="$(cd "$stage" && find . -type f | awk '{ if (length($0) > max) { max = length($0); path = $0 } } END { print max " " path }')"
 echo "    longest path: $longest"
 (( ${longest%% *} <= 180 )) || { echo "a path in the payload is too long for Explorer's unzip" >&2; exit 1; }
 
 # Stops the server if the launcher is gone, behind the launcher's job.
 cp "$here/../exit-with-app.cjs" "$payload/"
-# The update check looks for this copy's own zip (Pi-Web-windows-<arch>.zip).
+# The update check looks for this copy's own zip (TSGW-Agent-windows-<arch>.zip).
 printf '%s\n' "$arch" > "$payload/arch"
 
 echo "==> Locales"
@@ -109,8 +109,8 @@ echo "==> Launcher"
 if command -v dotnet >/dev/null; then
   dotnet build "$here/launcher/PiWeb.csproj" -c Release --nologo -v quiet \
     -p:Version="$version" -o "$work/launcher"
-  cp "$work/launcher/Pi Web.exe" "$root/"
-  [[ -f "$work/launcher/Pi Web.exe.config" ]] && cp "$work/launcher/Pi Web.exe.config" "$root/"
+  cp "$work/launcher/TSGW Agent.exe" "$root/"
+  [[ -f "$work/launcher/TSGW Agent.exe.config" ]] && cp "$work/launcher/TSGW Agent.exe.config" "$root/"
 elif [[ "${REQUIRE_LAUNCHER:-}" == 1 ]]; then
   echo "dotnet is needed to build the launcher" >&2
   exit 1
@@ -121,11 +121,11 @@ fi
 
 echo "==> Zip"
 mkdir -p "$out"
-zip="$out/Pi-Web-windows-$arch.zip"
+zip="$out/TSGW-Agent-windows-$arch.zip"
 rm -f "$zip"
-if command -v 7z >/dev/null; then (cd "$stage" && 7z a -tzip -bso0 -bsp0 "$zip" "Pi Web")
-elif command -v zip >/dev/null; then (cd "$stage" && zip -qr "$zip" "Pi Web")
-else (cd "$stage" && powershell.exe -NoProfile -Command "Compress-Archive -Path 'Pi Web' -DestinationPath '$(cygpath -w "$zip")'"); fi
+if command -v 7z >/dev/null; then (cd "$stage" && 7z a -tzip -bso0 -bsp0 "$zip" "TSGW Agent")
+elif command -v zip >/dev/null; then (cd "$stage" && zip -qr "$zip" "TSGW Agent")
+else (cd "$stage" && powershell.exe -NoProfile -Command "Compress-Archive -Path 'TSGW Agent' -DestinationPath '$(cygpath -w "$zip")'"); fi
 rm -rf "$work"
 echo "    zip $(du -sh "$zip" | cut -f1)"
 echo "    $zip"

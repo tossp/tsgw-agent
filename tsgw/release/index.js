@@ -1,7 +1,7 @@
 "use strict";
 
 // Shared by the installed CLI and the web update endpoint. Package identity is
-// persisted in package.json; only the version changes for a CI preview build.
+// persisted in package.json; only the version changes for a CI release build.
 /* eslint-disable @typescript-eslint/no-require-imports */
 const semver = require("semver");
 const manifest = require("../../package.json");
@@ -16,14 +16,14 @@ function isReleaseVersion(version) {
 
 function getReleaseChannel(version) {
   if (!isReleaseVersion(version)) throw new Error("Invalid release version");
-  return semver.prerelease(version) ? "next" : "latest";
+  return "latest";
 }
 
 function readReleaseVersion(metadata, currentVersion) {
   if (!metadata || typeof metadata !== "object" || metadata.name !== PACKAGE_NAME
-    || !isReleaseVersion(metadata.version)
-    || getReleaseChannel(metadata.version) !== getReleaseChannel(currentVersion)) {
-    throw new Error("npm registry returned unexpected package or release channel");
+    || !isReleaseVersion(metadata.version) || semver.prerelease(metadata.version)
+    || !isReleaseVersion(currentVersion)) {
+    throw new Error("npm registry returned unexpected package or release version");
   }
   return metadata.version;
 }
@@ -34,15 +34,13 @@ function getNpmLatestUrl(version) {
 
 function isNewerReleaseVersion(candidate, current) {
   return isReleaseVersion(candidate) && isReleaseVersion(current)
-    && getReleaseChannel(candidate) === getReleaseChannel(current)
+    && !semver.prerelease(candidate)
     && semver.gt(candidate, current);
 }
 
 function getReleaseUrl(version) {
   if (!isReleaseVersion(version)) return null;
-  return getReleaseChannel(version) === "next"
-    ? `${REPOSITORY_URL}/tree/tsgw`
-    : `${REPOSITORY_URL}/tree/v${version}`;
+  return `${REPOSITORY_URL}/tree/tsgw`;
 }
 
 module.exports = {

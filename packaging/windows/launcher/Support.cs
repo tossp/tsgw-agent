@@ -21,10 +21,10 @@ using Microsoft.Win32;
 
 namespace PiWeb
 {
-    /// HKCU\Software\Pi Web for switches, %LOCALAPPDATA%\Pi Web for files.
+    /// HKCU\Software\TSGW Agent for switches, %LOCALAPPDATA%\TSGW Agent for files.
     static class Settings
     {
-        const string Key = @"Software\Pi Web";
+        const string Key = @"Software\TSGW Agent";
 
         public static string DataDir
         {
@@ -59,10 +59,10 @@ namespace PiWeb
     /// their login can read it back, and an app update does not lose it.
     static class RemoteAccess
     {
-        /// Short enough to type on a phone; pi-web throttles wrong passwords
+        /// Short enough to type on a phone; tsgw-agent throttles wrong passwords
         /// (lib/auth-throttle.ts), which is what keeps guessing slow.
         public const int MinimumLength = 8;
-        static readonly byte[] Entropy = Encoding.UTF8.GetBytes("io.github.agegr.pi-web remote access");
+        static readonly byte[] Entropy = Encoding.UTF8.GetBytes("io.github.tossp.tsgw-agent remote access");
 
         static string PasswordPath
         {
@@ -97,7 +97,7 @@ namespace PiWeb
             }
         }
 
-        /// The IPv4 addresses other devices can reach, as pi-web prints them
+        /// The IPv4 addresses other devices can reach, as tsgw-agent prints them
         /// under "Reachable at" (bin/network-addresses.js).
         public static List<string> Addresses()
         {
@@ -127,12 +127,12 @@ namespace PiWeb
 
     /// The latest published release (a draft is not one) of the repository,
     /// when it is newer than this app and has this app's zip:
-    /// Pi-Web-windows-<arch>.zip.
+    /// TSGW-Agent-windows-<arch>.zip.
     sealed class UpdateCheck
     {
         /// Set PI_WEB_UPDATE_URL to try it against a local copy of the feed.
         readonly string feed = Environment.GetEnvironmentVariable("PI_WEB_UPDATE_URL")
-            ?? "https://api.github.com/repos/agegr/pi-web/releases/latest";
+            ?? "https://api.github.com/repos/tossp/tsgw-agent/releases/latest";
         static readonly HttpClient Http = CreateClient();
 
         public AvailableUpdate Available { get; private set; }
@@ -141,7 +141,7 @@ namespace PiWeb
         {
             var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
             // api.github.com refuses a request without one.
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("Pi-Web/" + Current);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("TSGW-Agent/" + Current);
             client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             return client;
         }
@@ -181,7 +181,7 @@ namespace PiWeb
                     release = (Release)new DataContractJsonSerializer(typeof(Release)).ReadObject(stream);
                 var version = (release.Tag ?? "").TrimStart('v');
                 if (!IsNewer(version, Current)) return null;
-                var name = "Pi-Web-windows-" + Arch + ".zip";
+                var name = "TSGW-Agent-windows-" + Arch + ".zip";
                 var asset = (release.Assets ?? new Asset[0]).FirstOrDefault(a => a.Name == name);
                 if (asset == null || asset.Url == null) return null;
                 Available = new AvailableUpdate { Version = version, Url = asset.Url };

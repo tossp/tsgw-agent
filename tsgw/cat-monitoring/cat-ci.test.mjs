@@ -50,15 +50,14 @@ function readBuildConfig(env) {
   return { ...result, config: JSON.parse(result.stdout.trim().split("\n").at(-1)) };
 }
 
-const previewVersion = `${sourceVersion}-dev.42.2.g0123456789ab`;
+const rollingVersion = "0.1.42";
 
 test("release triggers and the npm publish dependency remain unchanged", () => {
   assert.deepEqual(workflow.on.push.branches, ["tsgw"]);
-  assert.deepEqual(workflow.on.push.tags, ["v*"]);
+  assert.equal(workflow.on.push.tags, undefined);
   assert.deepEqual(Object.keys(workflow.on), ["push"]);
   assert.match(workflow.jobs.build.if, /github\.repository == 'tossp\/tsgw-agent'/);
   assert.match(workflow.jobs.build.if, /github\.ref == 'refs\/heads\/tsgw'/);
-  assert.match(workflow.jobs.build.if, /startsWith\(github\.ref, 'refs\/tags\/v'\)/);
   assert.equal(workflow.jobs.publish.needs, "build", "npm does not wait for CAT");
   assert.equal(workflow.jobs.publish.environment, "npm");
   assert.equal(workflow.jobs.build.environment, undefined);
@@ -121,7 +120,7 @@ test("only the independent backfill job routes CAT through mctx, with normal TLS
   assert.doesNotMatch(route.run, /--insecure|SENTRY_AUTH_TOKEN/);
 });
 
-test("ordinary local and tag builds still generate no maps without a token", () => {
+test("ordinary local builds still generate no maps without a token", () => {
   const { status, stderr, config } = readBuildConfig({ SENTRY_AUTH_TOKEN: "" });
   assert.equal(status, 0, stderr);
   assert.equal(config.release, `tsgw-agent@${sourceVersion}`);
@@ -130,12 +129,12 @@ test("ordinary local and tag builds still generate no maps without a token", () 
   assert.equal(config.client.devtool, null);
 });
 
-test("deferred preview builds generate server/client maps without an upload token", () => {
+test("deferred rolling builds generate server/client maps without an upload token", () => {
   const { status, stderr, config } = readBuildConfig({
-    CAT_DEFER_UPLOAD: "1", SENTRY_RELEASE: `tsgw-agent@${previewVersion}`, SENTRY_AUTH_TOKEN: "",
+    CAT_DEFER_UPLOAD: "1", SENTRY_RELEASE: `tsgw-agent@${rollingVersion}`, SENTRY_AUTH_TOKEN: "",
   });
   assert.equal(status, 0, stderr);
-  assert.equal(config.release, `tsgw-agent@${previewVersion}`);
+  assert.equal(config.release, `tsgw-agent@${rollingVersion}`);
   assert.equal(config.appVersion, sourceVersion);
   assert.equal(config.server.devtool, "source-map");
   assert.equal(config.client.devtool, "hidden-source-map");

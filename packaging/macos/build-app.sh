@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build "Pi Web.app": bundled Node.js + the pi-web npm package + a small Swift
-# launcher, ad-hoc signed, zipped as out/Pi-Web-macos-<arch>.zip. The zip name
+# Build "TSGW Agent.app": bundled Node.js + the tsgw-agent npm package + a small Swift
+# launcher, ad-hoc signed, zipped as out/TSGW-Agent-macos-<arch>.zip. The zip name
 # carries no version, so releases/latest/download/<name> always works, and the
 # app's updater finds its asset by that name.
 #
@@ -29,7 +29,7 @@ node_version="${NODE_VERSION:-$(tr -d '[:space:]' < "$here/../node-version")}"
 
 out="$here/out"
 work="$out/work-$arch"
-app="$out/Pi Web.app"
+app="$out/TSGW Agent.app"
 payload="$app/Contents/Resources/payload"
 
 rm -rf "$work" "$app"
@@ -65,16 +65,16 @@ if [[ -n "${PI_WEB_TARBALL:-}" ]]; then
   spec="$(cd "$(dirname "$PI_WEB_TARBALL")" && pwd)/$(basename "$PI_WEB_TARBALL")"
   version="$(tar -xOzf "$spec" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
 else
-  spec="@agegr/pi-web@$version"
+  spec="tsgw-agent@$version"
 fi
-echo "==> @agegr/pi-web@$version"
+echo "==> tsgw-agent@$version"
 echo '{"private":true}' > "$payload/app/package.json"
 # The host's npm, told the target platform: it picks the right optional native
 # packages (next-swc, sharp) without running the target's node.
 npm install --prefix "$payload/app" --omit=dev --no-audit --no-fund --no-package-lock \
   --os=darwin --cpu="$arch" "$spec"
 rm -f "$payload/app/package.json"
-# pi-web's postinstall (bin/prepare-terminal.js) marks the host's spawn-helper
+# tsgw-agent's postinstall (bin/prepare-terminal.js) marks the host's spawn-helper
 # executable; on a cross-arch build that is not the one this app runs.
 chmod +x "$payload/app/node_modules/node-pty/prebuilds/darwin-$arch/spawn-helper"
 
@@ -92,8 +92,8 @@ find "$payload" -name "*.map" -type f -delete
 # (a loose HISTORY* took caniuse-lite's features/history.js) (about a third of
 # the files: fewer to unzip, copy and delete). pi's own packages stay whole:
 # pi points the model at its README, docs and examples (getReadmePath,
-# getDocsPath), and pi-web is the app itself. Licenses stay everywhere.
-find "$payload" \( -path "*/node_modules/@earendil-works" -o -path "*/node_modules/@agegr" \) -prune -o \
+# getDocsPath), and tsgw-agent is the app itself. Licenses stay everywhere.
+find "$payload" \( -path "*/node_modules/@earendil-works" -o -path "*/node_modules/tsgw-agent" \) -prune -o \
   -type f \( -name "*.d.ts" -o -name "*.d.mts" -o -name "*.d.cts" \
     -o -iname "README" -o -iname "README.md" -o -iname "README.markdown" -o -iname "README.txt" \
     -o -iname "CHANGELOG" -o -iname "CHANGELOG.md" -o -iname "CHANGELOG.markdown" -o -iname "CHANGELOG.txt" \
@@ -113,14 +113,14 @@ echo "==> Launcher"
 min_macos="$(otool -l "$payload/node/bin/node" | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "minos" { print $2; exit }')"
 [[ -n "$min_macos" ]] || { echo "no minimum macOS in the node binary" >&2; exit 1; }
 echo "    macOS $min_macos or later"
-swiftc -O -target "$swift_arch-apple-macos$min_macos" -o "$app/Contents/MacOS/PiWeb" "$here"/launcher/*.swift
+swiftc -O -target "$swift_arch-apple-macos$min_macos" -o "$app/Contents/MacOS/TSGWAgent" "$here"/launcher/*.swift
 
 iconset="$work/AppIcon.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
-  sips -z $size $size "$repo/public/icons/icon-512.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z $size $size "$here/../desktop-icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
   double=$((size * 2))
-  sips -z $double $double "$repo/public/icons/icon-512.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  sips -z $double $double "$here/../desktop-icon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
@@ -135,10 +135,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Pi Web</string>
-  <key>CFBundleDisplayName</key><string>Pi Web</string>
-  <key>CFBundleIdentifier</key><string>io.github.agegr.pi-web</string>
-  <key>CFBundleExecutable</key><string>PiWeb</string>
+  <key>CFBundleName</key><string>TSGW Agent</string>
+  <key>CFBundleDisplayName</key><string>TSGW Agent</string>
+  <key>CFBundleIdentifier</key><string>io.github.tossp.tsgw-agent</string>
+  <key>CFBundleExecutable</key><string>TSGWAgent</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
@@ -178,13 +178,13 @@ codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
 echo "==> Zip"
-zip="$out/Pi-Web-macos-$arch.zip"
+zip="$out/TSGW-Agent-macos-$arch.zip"
 rm -f "$zip"
 ditto -c -k --keepParent "$app" "$zip"
 # Unpack it as a download or the app's updater would, and check the seal.
 mkdir "$work/unzipped"
 ditto -x -k "$zip" "$work/unzipped"
-codesign --verify --strict "$work/unzipped/Pi Web.app"
+codesign --verify --strict "$work/unzipped/TSGW Agent.app"
 rm -rf "$work"
 echo "    app $(du -sh "$app" | cut -f1), zip $(du -sh "$zip" | cut -f1)"
 echo "    $zip"

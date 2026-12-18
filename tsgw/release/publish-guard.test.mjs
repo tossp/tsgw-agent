@@ -6,7 +6,8 @@ import { load } from "js-yaml";
 
 const workflow = load(readFileSync(new URL("../../.github/workflows/tsgw-npm.yml", import.meta.url), "utf8"));
 const step = workflow.jobs.publish.steps.find((item) => item.name === "Confirm the registry allows this publish");
-const code = step.run.match(/<<'NODE'\n([\s\S]*?)\nNODE/)[1];
+assert.equal(step.run.trim().split("\n").at(-1), "node tsgw/release/publish-guard.mjs");
+const code = readFileSync(new URL("./publish-guard.mjs", import.meta.url), "utf8");
 
 test("the upstream publisher never runs in the fork", () => {
   const upstream = load(readFileSync(new URL("../../.github/workflows/publish.yml", import.meta.url), "utf8"));
@@ -17,7 +18,55 @@ test("the upstream publisher never runs in the fork", () => {
   assert.deepEqual(upstream.on.push.tags, ["v*"]);
   assert.match(workflow.jobs.build.if, /github\.repository == 'tossp\/tsgw-agent'/);
   assert.deepEqual(workflow.on.push.branches, ["tsgw"]);
-  assert.deepEqual(workflow.on.push.tags, ["v*"]);
+  assert.equal(workflow.on.push.tags, undefined);
+});
+
+test("the alias job waits for propagation and only adds next to the published version", () => {
+  const { alias } = workflow.jobs;
+  assert.equal(alias.environment, "npm");
+  assert.equal(alias.permissions["id-token"], "write");
+  const script = alias.steps.find(item => item.env?.VERSION).run;
+  const result = spawnSync("bash", ["-c", `
+    sleep() { visible=true; }
+    npm() {
+      case "$1" in
+        view) if [[ $visible == true ]]; then echo "$VERSION"; else echo 0.1.58; fi ;;
+        dist-tag) echo "$visible $*" ;;
+        *) exit 99 ;;
+      esac
+    }
+    ${script}
+  `], { env: { VERSION: "0.1.59", visible: "false" }, encoding: "utf8", timeout: 5000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^true dist-tag add tsgw-agent@0\.1\.59 next /);
+});
+
+test("desktop release requires both platforms and uses the same commit and all four archives", () => {
+  const job = workflow.jobs["desktop-release"];
+  assert.deepEqual(job.needs, ["build", "alias", "macos", "windows"]);
+  const script = job.steps.find(item => item.env?.GH_TOKEN).run;
+  for (const head of ["current", "moved"]) {
+    const result = spawnSync("bash", ["-c", `
+      unzip() { echo "check $2"; }
+      gh() { if [[ $1 == api ]]; then echo "$HEAD_SHA"; else echo "$*"; fi; }
+      ${script}
+    `], { env: { VERSION: "0.1.59", HEAD_SHA: head, GITHUB_SHA: "current", GH_REPO: "example/example" }, encoding: "utf8" });
+    if (head === "moved") {
+      assert.notEqual(result.status, 0);
+      assert.doesNotMatch(result.stdout, /release create/);
+      continue;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    const command = result.stdout.trim().split("\n").at(-1);
+    assert.match(command, /^release create v0\.1\.59 .* --target current /);
+    for (const platform of ["macos", "windows"]) {
+      for (const arch of ["arm64", "x64"]) {
+        const file = `TSGW-Agent-${platform}-${arch}.zip`;
+        assert.ok(result.stdout.includes(`check ${file}\n`));
+        assert.ok(command.includes(file));
+      }
+    }
+  }
 });
 
 // Execute the actual CI guard with fetch mocked, without credentials, network
@@ -37,8 +86,7 @@ const scenarios = [
   { name: "reject failed exact-version lookup", exactStatus: 503, ok: false, reads: 1 },
   { name: "reject failed package lookup", packageStatus: 503, ok: false },
   { name: "reject a failed network request", networkError: true, ok: false, reads: 1 },
-  { name: "preview never reads or changes latest", tag: "next", latest: "99.0.0", ok: true, reads: 1 },
-  { name: "preview cannot republish an existing version", tag: "next", exactStatus: 200, ok: false, reads: 1 },
+  { name: "reject publishing on an independent next channel", tag: "next", latest: "0.0.9", ok: false, reads: 1 },
 ];
 
 for (const scenario of scenarios) {
@@ -74,6 +122,5 @@ for (const scenario of scenarios) {
     assert.equal(result.status, scenario.ok ? 0 : 1, result.stderr);
     assert.match(result.stdout, new RegExp(`reads=${scenario.reads ?? 2}(?:\\n|$)`));
     if (!scenario.ok) assert.match(result.stderr, /::error::/);
-    if (tag === "next" && scenario.ok) assert.match(result.stdout, /latest is never touched/);
   });
 }

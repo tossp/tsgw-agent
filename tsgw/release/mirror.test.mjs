@@ -8,18 +8,18 @@ const workflow = load(readFileSync(new URL("../../.github/workflows/tsgw-npm.yml
 const OFFICIAL = "https://registry.npmjs.org/tsgw-agent";
 const MIRROR = "https://registry.npmmirror.com/tsgw-agent";
 const SYNC = "https://registry-direct.npmmirror.com/-/package/tsgw-agent/syncs";
-const version = "0.1.0-dev.50.1.gf09b5b2e2eb6";
-const old = "0.1.0-dev.49.1.gefbd1c695829";
+const version = "0.1.50";
+const old = "0.1.49";
 const integrity = "sha512-fixture";
 
-function packument({ tag = "next", taggedVersion = version, digest = integrity } = {}) {
+function packument({ latest = version, next = version, digest = integrity } = {}) {
   return Response.json({
-    "dist-tags": { [tag]: taggedVersion },
+    "dist-tags": { latest, next },
     versions: digest ? { [version]: { dist: { integrity: digest } } } : {},
   });
 }
 
-function fixture(handlers, release = { version, tag: "next" }) {
+function fixture(handlers, release = { version, tag: "latest" }) {
   const calls = [];
   const requests = [];
   const run = async () => {
@@ -47,12 +47,14 @@ function fixture(handlers, release = { version, tag: "next" }) {
 }
 
 const accepted = () => Response.json({ ok: true, id: "task-1", state: "waiting" }, { status: 201 });
-const stale = () => packument({ taggedVersion: old, digest: null });
+const stale = () => packument({ latest: old, next: old, digest: null });
 
-test("mirror job runs only after the verified package was successfully published", () => {
-  const { build, publish, mirror } = workflow.jobs;
-  assert.deepEqual(mirror.needs, ["build", "publish"]);
-  assert.equal(mirror.if, "needs.publish.outputs.published == 'true'");
+test("mirror job runs only after the published package and its next alias", () => {
+  const { build, publish, alias, mirror } = workflow.jobs;
+  assert.deepEqual(alias.needs, ["build", "publish"]);
+  assert.equal(alias.if, "needs.publish.outputs.published == 'true'");
+  assert.deepEqual(mirror.needs, ["build", "alias"]);
+  assert.equal(mirror.if, undefined);
   assert.deepEqual(mirror.permissions, { contents: "read" });
   assert.equal(mirror.environment, undefined);
   assert.deepEqual(mirror.env, { VERSION: "${{ needs.build.outputs.version }}", DIST_TAG: "${{ needs.build.outputs.tag }}" });
@@ -64,40 +66,41 @@ test("mirror job runs only after the verified package was successfully published
   assert.ok(build.outputs.version && build.outputs.tag);
 });
 
-test("waits for both official version and tag, then verifies automatic mirror propagation without syncing", async () => {
-  const responses = [() => new Response(null, { status: 404 }), () => packument({ taggedVersion: old }),
-    () => packument({ digest: null }), packument];
+test("waits for both official tags and integrity, then verifies automatic mirror propagation without syncing", async () => {
+  const responses = [() => new Response(null, { status: 404 }), () => packument({ latest: old }),
+    () => packument({ next: old }), () => packument({ digest: null }), packument];
   let mirrorReads = 0;
-  const f = fixture({ [OFFICIAL]: () => responses.shift()(), [MIRROR]: () => ++mirrorReads === 1 ? stale() : packument() });
+  const f = fixture({ [OFFICIAL]: () => responses.shift()(), [MIRROR]: () => ++mirrorReads === 1 ? packument({ next: old }) : packument() });
   assert.deepEqual(await f.run(), { status: "verified", detail: "Already current" });
-  assert.deepEqual(f.calls, [OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL, MIRROR, MIRROR]);
+  assert.deepEqual(f.calls, [OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL, MIRROR, MIRROR]);
 });
 
 test("when official propagation times out, does not contact the mirror", async () => {
-  const f = fixture({ [OFFICIAL]: stale });
+  const f = fixture({ [OFFICIAL]: () => packument({ next: old }) });
   assert.equal((await f.run()).status, "official-unverified");
   assert.ok(f.calls.length > 1 && f.calls.every((url) => url === OFFICIAL));
 });
 
 test("does not request sync when the official channel changes during the mirror grace period", async () => {
   let officialReads = 0;
-  const f = fixture({ [OFFICIAL]: () => ++officialReads === 1 ? packument() : stale(), [MIRROR]: stale });
+  const f = fixture({ [OFFICIAL]: () => ++officialReads === 1 ? packument() : packument({ next: old }), [MIRROR]: stale });
   assert.equal((await f.run()).status, "official-unverified");
   assert.ok(!f.calls.includes(SYNC));
 });
 
-test("syncs a stale mirror once and waits for matching version, tag and integrity", async () => {
+test("syncs a stale mirror once and waits for both tags and matching integrity", async () => {
   let mirrorReads = 0;
   const f = fixture({ [OFFICIAL]: packument, [MIRROR]: () => {
     if (++mirrorReads <= 3) return stale();
     if (mirrorReads === 4) return packument({ digest: "sha512-different" });
+    if (mirrorReads === 5) return packument({ latest: old });
     return packument();
   }, [SYNC]: accepted });
   const result = await f.run();
   assert.equal(result.status, "verified");
   assert.equal(result.taskId, "task-1");
   assert.equal(f.calls.filter((url) => url === SYNC).length, 1);
-  assert.equal(mirrorReads, 5);
+  assert.equal(mirrorReads, 6);
 });
 
 for (const [reason, sync] of [
@@ -125,12 +128,17 @@ test("a mirror read outage is reported without enqueuing sync", async () => {
   assert.ok(!f.calls.includes(SYNC));
 });
 
-test("stable releases verify latest", async () => {
-  const stable = () => Response.json({
-    "dist-tags": { next: version, latest: "0.1.0" },
-    versions: { "0.1.0": { dist: { integrity } } },
-  });
-  const f = fixture({ [OFFICIAL]: stable, [MIRROR]: stable }, { version: "0.1.0", tag: "latest" });
-  assert.equal((await f.run()).status, "verified");
-  assert.deepEqual(f.calls, [OFFICIAL, MIRROR]);
+test("a mirror with divergent alias or digest remains unverified", async () => {
+  for (const metadata of [{ latest: old }, { next: old }, { digest: "sha512-different" }]) {
+    const f = fixture({ [OFFICIAL]: packument, [MIRROR]: () => packument(metadata), [SYNC]: accepted });
+    assert.equal((await f.run()).status, "mirror-unverified");
+  }
+});
+
+test("only the latest tag and the branch release version are accepted as input", async () => {
+  for (const release of [{ version, tag: "next" }, { version: "0.1.0-dev.50.1.gf09b5b2e2eb6", tag: "latest" }]) {
+    const f = fixture({}, release);
+    await assert.rejects(f.run(), /Expected a 0.1.<run> release version and latest tag/);
+    assert.equal(f.calls.length, 0);
+  }
 });

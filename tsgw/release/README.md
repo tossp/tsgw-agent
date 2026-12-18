@@ -2,23 +2,9 @@
 
 `tsgw-agent` 由 `.github/workflows/tsgw-npm.yml` 发布。包名、CLI、仓库身份和源版本持久化在 manifest 与 lock 中；CI 只为产物赋版本号。上游发布说明见 [docs/release.md](../../docs/release.md)，fork 使用本指南。
 
-## 通道与版本
-
-| 推送对象 | 产物版本 | npm 标签 |
-| --- | --- | --- |
-| `tsgw` 分支 | `<源 version>-dev.<run_number>.<run_attempt>.g<sha 前 12 位>` | `next` |
-| `vX.Y.Z` 标签 | `X.Y.Z` | `latest` |
-
-- 仅 `tossp/tsgw-agent` 的上述 ref 进入发布；默认分支和其他分支不发布。
-- 稳定标签必须是严格 SemVer、等于该提交的源 `package.json.version`，且提交属于 `origin/tsgw` 历史。
-- 源 `package.json`、lock 根及 `packages[""].version` 保持一致；预览版本不回写 Git。CI 校验除版本字段外的包身份、依赖等字段均未变化。
-- 正式版和预览版统一用 GitHub Actions OIDC；不依赖本机 npm 登录，不配置 `NPM_TOKEN` / `NODE_AUTH_TOKEN` 回退。
-- CLI/Web 更新检查保持原安装通道；源码链接分别指向稳定标签和 `tsgw`，无需创建 GitHub Release。
-- fork 的日常 npm 发布仅走本工作流。上游 `publish.yml` 的 npm job 保留 `agegr/pi-web` 仓库守卫，`check-tag`、容器发布和 `scripts.release` 保持上游行为；正式 `v*` 标签仍可能同时发布容器。
-
 ## 日常发布
 
-预览版：
+推送到 `tossp/tsgw-agent` 的 `tsgw` 分支触发正式发布。版本为 `0.1.<GITHUB_RUN_NUMBER>`，重试同次运行沿用原版本。源 manifest 和 lock 保持一致，版本只写入 CI 检出目录。完整提交 SHA 记录在 `release.json`。无需手动打标签。
 
 ```sh
 git switch tsgw
@@ -29,18 +15,9 @@ npm test
 git push origin tsgw
 ```
 
-推送前整合远端 `tsgw` 的新增提交。安装预览版使用 `npm install -g tsgw-agent@next`。
+推送前核对远端分支与 npm 可信发布权限。npm 只发布一次，先更新 `latest`，官方源可见后再将 `next` 指向同一版本。两个标签之间可能短暂存在传播延迟。CLI/Web 检查 `latest`。
 
-稳定版先更新并提交 manifest 与 lock 的目标版本，再按名称推送标签：
-
-```sh
-release_version=$(node -p "require('./package.json').version")
-git tag -a "v$release_version" -m "v$release_version"
-git push origin tsgw
-git push origin "v$release_version"
-```
-
-不得用 `git push --tags`。正式发布后同步提升 manifest 与 lock 的源版本，供下一轮预览使用。上游 `npm run release` 只修改版本、提交并创建标签，不执行构建或发布。
+安装使用 `npm install -g tsgw-agent`，已有 `@next` 安装可以继续使用原命令。旧 dev 版内置更新器会拒绝跨通道更新，首次切换请通过原 npm 安装方式升级。桌面端从 [GitHub Releases](https://github.com/tossp/tsgw-agent/releases/latest) 下载，[桌面构建说明](desktop.md) 记录打包与验证方式。
 
 ### 发布验收
 
@@ -50,11 +27,11 @@ git push origin "v$release_version"
 gh run list --repo tossp/tsgw-agent --workflow tsgw-npm.yml --branch tsgw --limit 5
 npm view tsgw-agent dist-tags --json --registry=https://registry.npmjs.org
 # 将版本占位符替换为本次发布日志中的值。
-npm view tsgw-agent@X.Y.Z-dev.N.A.gSHA version dist.integrity --json --registry=https://registry.npmjs.org
+npm view tsgw-agent@0.1.N version dist.integrity --json --registry=https://registry.npmjs.org
 npm view tsgw-agent@next version dist.integrity --json --prefer-online --registry=https://registry.npmmirror.com
 ```
 
-官方包元数据要同时包含精确版本和指向它的目标标签。国内镜像还要返回相同的 `dist.integrity`。发布已受理但仍在传播时，继续只读核验。镜像验收以 `mirror` job 摘要中的 `verified` 为准。
+官方包元数据要同时包含精确版本和指向它的两个标签。国内镜像还要返回相同的 `dist.integrity`。发布已受理但仍在传播时，继续只读核验。镜像验收以 `mirror` job 摘要中的 `verified` 为准。
 
 ## 工作流与产物
 
@@ -64,21 +41,15 @@ npm view tsgw-agent@next version dist.integrity --json --prefer-online --registr
 | --- | --- |
 | `build` | 干净安装 → lint、类型检查、全量源测试和 release/CAT 契约测试 → 派生版本并核对字段 → 生产构建 → 打包 → 从 tgz 全新安装并验证 CLI、登录和原生终端。 |
 | `publish` | 只消费同次构建的 `tsgw-npm-<version>` artifact，校验唯一 tgz、`SHA256SUMS`、包身份、版本、通道和 `release.json` 后通过 OIDC 发布；不重新构建。artifact 保留 7 天。 |
-| `mirror` | npm 发布成功后，等待官方源可见，按需请求国内镜像同步并回读。验收结果写入本 job 的摘要。 |
+| `alias` | 独立等待官方 latest 可见，执行 `npm dist-tag add` 设置 next。若缺少权限，先核实已发布版本仍是 latest，再仅重跑失败任务。 |
+| `macos`、`windows` | 各自从同次 npm 产物构建 arm64 和 x64 压缩包。 |
+| `desktop-release` | 两个平台及 alias 均成功后，校验四个 zip，创建指向本次提交的 `v0.1.N` GitHub Release。 |
+| `mirror` | 双标签更新后，等待官方源可见，按需请求国内镜像同步并回读。验收结果写入本 job 的摘要。 |
 | `cat-upload` | 仅 `tsgw` 分支消费同次构建的 S3 原始 JS/map，独立创建 CAT Release 并补传映射。见 [CAT 归档与补传](../cat-monitoring/BUILD.md)。 |
 
-`tsgw` 构建先离线生成并归档 JS/map，S3 保存成功后才移除 npm 构建目录中的 map。S3 归档失败阻断构建；`publish` 和 `cat-upload` 都只依赖 `build`，CAT 上传失败不会阻止 npm 发布。稳定标签保留原构建行为，不启用这套分支专用归档。
+`tsgw` 构建先离线生成并归档 JS/map，S3 保存成功后才移除 npm 构建目录中的 map。S3 归档失败阻断构建；`publish` 和 `cat-upload` 都只依赖 `build`，CAT 上传失败不会阻止 npm 发布。
 
-发布保护：
-
-- 源测试先于版本赋值；release 和 CAT 两组定向测试都必须非空。
-- 预览发布前确认 `origin/tsgw` 仍指向本次 SHA，旧提交跳过后续发布。
-- 精确版本预检只有 HTTP `404` 放行；`200` 表示已存在，其他状态、超时和网络错误均阻断。
-- 稳定发布不得降低 `latest`；只有首次暂存的确切占位值 `0.0.0-stage` 按尚无稳定版处理，其他异常值不放行。
-- workflow 按 ref 串行，publish 再用固定组 `tsgw-npm-publish` 跨 ref 串行，均不取消进行中的运行。
-- 镜像 job 每 30 秒读一次包元数据，最多用 31 次读请求等待官方源。官方可见后给国内镜像约一分钟自行更新。若国内源仍落后，再确认官方标签后最多发一次同步请求，并用最多 11 次读请求验收国内源。超时单独告警，保留 npm 发布结果。镜像 job 无 npm 凭据。
-
-版本、打包和冒烟脚本入口及升级检查见 [模块规则](AGENTS.md)。
+构建和发布保护覆盖源测试、正式版本、产物摘要和提交 SHA。发布前再次核对分支头，精确版本仅 HTTP 404 放行，禁止降低 latest。首次暂存占位值仅接受 `0.0.0-stage`。CAT 失败后独立补传，不重发 npm。
 
 ## 可信发布配置
 
@@ -90,19 +61,15 @@ npm view tsgw-agent@next version dist.integrity --json --prefer-online --registr
 | Repository | `tsgw-agent` |
 | Workflow filename | `tsgw-npm.yml` |
 | Environment name | `npm` |
-| Allowed actions | `Allow npm publish` |
+| Allowed actions | `Allow npm publish` 和 `Allow npm dist-tag` |
 
-`npm publish --tag` 属于 publish；本工作流不调用 `npm dist-tag`，无需扩大该项权限。`repository.url` 必须指向 `git+https://github.com/tossp/tsgw-agent.git`。
-
-GitHub 的 `npm` environment 只允许 `tsgw` 与 `v*`，可设置人工审批；无需 npm token secret。publish job 使用 GitHub 托管 runner 和 `id-token: write`，不向 `setup-node` 传 `registry-url`。
-
-新包初始化与日常 OIDC 发布是独立操作。若确需初始化新包，另行核实授权和最小凭据范围；保留的 `.github/workflows/tsgw-npm-bootstrap.yml` 只消费 `TSGW_NPM_BOOTSTRAP_RUN_ID` 指向的已验收 artifact，使用临时环境 Secret `NPM_STAGE_TOKEN` 暂存，不本机首发、不重建。暂存完成后删除临时 Secret/变量，并由维护者在 npm 撤销 token、审批和配置可信发布。已有包日常发布不使用该入口，也不操作旧 `@tossp/tsgw-agent` 包。
+在 [npm 可信发布设置](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing) 同时启用直接发布与标签管理。CI 固定 npm 11.21.1。两项权限独立，公开读取标签不能验证写权限（2026-12-18 核验，Blinko #1220）。使用 GitHub 的 npm environment、托管 runner 和 OIDC，无长期 npm token 回退。历史初始化工作流仅用于旧版首次暂存，日常发布不使用。
 
 ## 排障与收尾
 
 - **版本已存在或发布结果未知**：先核验精确版本、标签和原运行日志，不直接重跑发布或修改 dist-tag。
 - **预检网络错误或 5xx**：尚不能确认版本是否存在；恢复后先只读核验，再决定是否重试尚未发布的任务。
-- **`latest` 比目标版本新**：拒绝旧标签降级，使用更高的目标稳定版本。
+- **`latest` 比目标版本新**：拒绝旧运行降级，使用更高的目标稳定版本。
 - **`ENEEDAUTH`**：核对包是否存在、可信关系是否有效，以及仓库、工作流文件名、environment、`Allow npm publish`、托管 runner 和 OIDC 权限；不以本机登录或 token 回退绕过。
 - **“origin/tsgw moved”**：该运行的提交已不是分支 head，应跟踪新提交对应的运行。
 - **注册表 `404`、标签旧值或 `0.0.0-stage`**：区分新版本尚不可见与没有正式版；占位版本不能作为稳定版验收。

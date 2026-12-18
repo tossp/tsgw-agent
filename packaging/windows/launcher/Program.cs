@@ -1,7 +1,7 @@
-// Pi Web.exe: a tray shell around the pi-web launcher (bin/pi-web.js) for
+// TSGW Agent.exe: a tray shell around the tsgw-agent launcher (bin/pi-web.js) for
 // Windows, the counterpart of packaging/macos/launcher.
 //
-//   Pi Web.exe                              this, the tray icon
+//   TSGW Agent.exe                              this, the tray icon
 //     └─ payload\node\node.exe pi-web.js    the npm package's launcher, unchanged
 //          └─ next-server                   in node's own kill-on-close job (libuv)
 //
@@ -41,7 +41,7 @@ namespace PiWeb
 
     sealed class TrayApp : ApplicationContext
     {
-        public const string AppName = "Pi Web";
+        public const string AppName = "TSGW Agent";
         const string DefaultPort = "30141";
 
         readonly string appDir = Path.GetDirectoryName(Application.ExecutablePath);
@@ -79,15 +79,15 @@ namespace PiWeb
 
             // Opening the app again opens the page, as on macOS.
             bool first;
-            single = new Mutex(true, @"Local\io.github.agegr.pi-web", out first);
+            single = new Mutex(true, @"Local\io.github.tossp.tsgw-agent", out first);
             if (!first)
             {
                 OpenUrl();
                 return false;
             }
 
-            // Something already answers there: most often a Pi Web that runs
-            // already (`npx @agegr/pi-web`, `pi-web`), so offer to open it.
+            // Something already answers there: most often a TSGW Agent that runs
+            // already (`npx tsgw-agent`, `tsgw-agent`), so offer to open it.
             if (PortInUse())
             {
                 var choice = Dialog.Show(L.T("port.inUse.title", port), L.T("port.inUse.detail"),
@@ -135,7 +135,7 @@ namespace PiWeb
             var payload = Path.Combine(appDir, "payload");
             var nodeDir = Path.Combine(payload, "node");
             var node = Path.Combine(nodeDir, "node.exe");
-            var script = Path.Combine(payload, "app", "node_modules", "@agegr", "pi-web", "bin", "pi-web.js");
+            var script = Path.Combine(payload, "app", "node_modules", "tsgw-agent", "bin", "pi-web.js");
             var preload = Path.Combine(payload, "exit-with-app.cjs");
             if (!File.Exists(node) || !File.Exists(script) || !File.Exists(preload))
                 throw new Exception(L.T("error.payloadMissing"));
@@ -171,13 +171,13 @@ namespace PiWeb
             // The tray menu's switch alone decides where the server listens: a
             // PI_WEB_HOSTNAME or PI_WEB_PASSWORD this app inherited must not
             // expose it while the switch is off.
-            // Nor does it listen on the network when pi-web cannot replace the
+            // Nor does it listen on the network when tsgw-agent cannot replace the
             // preview secret its npm package ships with
             // (bin/rotate-preview-secrets.js): anyone who knows that one gets
             // past the password. Here that is a folder unzipped where the user
             // cannot write.
             var password = RemoteAccess.Enabled ? RemoteAccess.Password : null;
-            var next = Path.Combine(payload, "app", "node_modules", "@agegr", "pi-web", ".next");
+            var next = Path.Combine(payload, "app", "node_modules", "tsgw-agent", ".next");
             var refused = password != null && !CanWrite(next);
             if (refused) password = null;
             if (password != null)
@@ -206,7 +206,7 @@ namespace PiWeb
                     L.T("remote.unavailableDetail"), L.T("button.ok"))));
         }
 
-        /// Whether pi-web can rewrite its prerender manifest here, as it does
+        /// Whether tsgw-agent can rewrite its prerender manifest here, as it does
         /// at each start: a file it may create in the folder, and the manifest
         /// not read-only.
         static bool CanWrite(string folder)
@@ -215,7 +215,7 @@ namespace PiWeb
             {
                 var manifest = Path.Combine(folder, "prerender-manifest.json");
                 if (File.Exists(manifest) && (File.GetAttributes(manifest) & FileAttributes.ReadOnly) != 0) return false;
-                var probe = Path.Combine(folder, ".pi-web-write-" + Process.GetCurrentProcess().Id);
+                var probe = Path.Combine(folder, ".tsgw-agent-write-" + Process.GetCurrentProcess().Id);
                 File.WriteAllText(probe, "");
                 File.Delete(probe);
                 return true;
@@ -273,7 +273,7 @@ namespace PiWeb
         /// Not reason enough to refuse to start, but worth a line in the log.
         void JobFailed(string call)
         {
-            WriteLog("[Pi Web] " + call + " failed (Windows error " + Marshal.GetLastWin32Error()
+            WriteLog("[TSGW Agent] " + call + " failed (Windows error " + Marshal.GetLastWin32Error()
                 + "): node.exe is not tied to this app, and outlives it if the app ends without Quit.");
         }
 
@@ -286,7 +286,7 @@ namespace PiWeb
         }
 
         /// Ends node.exe, and with it next-server (node's job). Windows has no
-        /// SIGTERM to forward: pi-web's own `pi-web stop` ends the tree too.
+        /// SIGTERM to forward: tsgw-agent's own `tsgw-agent stop` ends the tree too.
         void StopServer()
         {
             var stopping = server;
@@ -445,7 +445,7 @@ namespace PiWeb
                 menu.Items.Insert(1, new ToolStripSeparator());
             }
             updateItem.Text = L.T("update.downloadMenu", update.Version);
-            WriteLog("[Pi Web] Pi Web " + update.Version + " is available");
+            WriteLog("[TSGW Agent] TSGW Agent " + update.Version + " is available");
             // A red dot on the tray icon, not a dialog: nothing interrupts.
             // Choosing the menu item still shows how to put it in place.
             if (Settings.SeenUpdateVersion != update.Version) ShowUpdateBadge(update);

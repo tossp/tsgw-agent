@@ -53,7 +53,7 @@
 | `e2e/run.mjs` | Next 子进程使用本地收集器 env；入口局部 browser 对象的 `newContext` 安装收集器路由，`newBrowserCDPSession` 原样转发，涵盖所有子检查及额外 context。浏览器及 Next 退出后检查并关闭收集器。 |
 | `e2e/side-session.mjs` | 移除该子检查原有重复 CAT 路由，由 `run.mjs` 的 context 统一接入；其他检查仍沿用 `checkX({ browser })`。 |
 | `e2e/agent-switcher-model.mjs`、`e2e/pdf-page-fragment.mjs`、`e2e/terminal.mjs` | 各独立 Next 启动脚本同样接入本地收集器 env、全部 browser context 和结束检查。保留各自测试内容与启动模式。 |
-| `.github/workflows/tsgw-npm.yml` | 归档/上传命令使用本模块同名脚本；保持既有触发、分支守卫、job 依赖及凭据边界。 |
+| `.github/workflows/tsgw-npm.yml` | 仅推送 tsgw 触发，归档与上传沿用本模块脚本，补传与 npm 发布相互独立。 |
 | 根 `package.json` 的 files / scripts.test | 测试发现必须包含全部 tsgw/**/*.test.mjs（包括 release）；Next 启动读取原始 next.config.ts，故原始 tsgw/cat-monitoring/next-config.mjs 必须进入 npm files，不能只打包 .next。 |
 | 根 `AGENTS.md`、`README.md`、`tsgw/AGENTS.md`、`e2e/README.md`、`docs/agents/sessions.md` CAT 段、`tsgw/release/README.md` | 固定入口与发布说明索引本模块规则和 `BUILD.md`；E2E README 同步说明测试隔离，保留上游其余说明。 |
 
@@ -67,9 +67,9 @@
 
 ## 构建与发布边界
 
-- 仅 tsgw preview CI 注入 SENTRY_RELEASE / CAT_DEFER_UPLOAD=1；离线构建保持 Debug ID 与 server source-map/client hidden-source-map，不拿上传 token，不访问 CAT。
+- 仅 tsgw 分支发布 CI 注入 SENTRY_RELEASE / CAT_DEFER_UPLOAD=1；离线构建保持 Debug ID 与 server source-map/client hidden-source-map，不拿上传 token，不访问 CAT。
 - 构建原件 S3 归档成功后再删 map、打包发布；独立 cat-upload job 使用归档原件，失败不能静默成功，也不阻塞已完成归档的 publish job。
-- 不设置 CAT_DEFER_UPLOAD 时保持本地/token/标签行为：无 token 不生成上传 map，显式本地 token 保留同步上传及失败抛错；标签不自动启用 preview 归档。
+- 本地构建不设置 CAT_DEFER_UPLOAD 时，无 token 不生成上传 map，显式本地 token 保留同步上传及失败抛错。
 - 补传完整步骤见 [BUILD.md](BUILD.md)；保持网络路由、并发、分片、超时、认证与权限边界。
 
 ## 验证

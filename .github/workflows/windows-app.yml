@@ -1,30 +1,16 @@
 name: Windows App
 
-# Builds Pi Web for Windows (packaging/windows) for x64 and arm64 from the
-# tagged commit's own build, tests the x64 zip on the runner, and
-# attaches the zips to the tag's GitHub Release, which it creates as a draft
-# when missing (docs/release.md, step 5), as the macOS App workflow does.
-# Pull requests that touch the app, and manual runs, only build the zips as
-# workflow artifacts.
-
+# Build both architectures from the caller's verified npm artifact,
+# and test the x64 app on the runner.
 on:
-  push:
-    tags: ["v*"]
-  pull_request:
-    paths:
-      - "packaging/windows/**"
-      - "packaging/locales/**"
-      - "packaging/node-version"
-      - "packaging/exit-with-app.cjs"
-      - ".github/workflows/windows-app.yml"
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
 
 permissions:
   contents: read
-
-concurrency:
-  group: windows-app-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -35,31 +21,33 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
 
-      - name: Check the tag matches package.json
-        if: github.ref_type == 'tag'
+      - name: Download the built npm artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: tsgw-npm-${{ inputs.version }}
+          path: ${{ runner.temp }}/tsgw-package
+
+      - name: Verify the npm artifact
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
-            exit 1
-          fi
+          set -euo pipefail
+          tarball=$(bash packaging/verify-tarball.sh "$RUNNER_TEMP/tsgw-package" "$VERSION")
+          echo "TARBALL=$tarball" >> "$GITHUB_ENV"
 
-      - run: npm ci
-      - run: npm run build
-      - name: Pack
-        run: echo "TARBALL=$PWD/$(npm pack --silent | tail -1)" >> "$GITHUB_ENV"
-
-      - name: Build Pi Web (x64)
+      - name: Build TSGW Agent (x64)
         run: ARCH=x64 REQUIRE_LAUNCHER=1 PI_WEB_TARBALL="$TARBALL" packaging/windows/build-app.sh
-      - name: Build Pi Web (arm64)
+      - name: Build TSGW Agent (arm64)
         run: ARCH=arm64 REQUIRE_LAUNCHER=1 PI_WEB_TARBALL="$TARBALL" packaging/windows/build-app.sh
 
-      # Unzip it as a user would and start it, three times:
+      # Unzip it as a user would and start it twice:
       # 1. it serves the page, notices a newer release in a local feed (its
       #    log says so) without opening any window (UI Automation finds none:
       #    the tray icon's red dot is the whole notice), and when the launcher
@@ -73,10 +61,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Security
-          $dir = Join-Path $env:RUNNER_TEMP "pi-web-app"
-          Expand-Archive packaging/windows/out/Pi-Web-windows-x64.zip -DestinationPath $dir
-          $exe = Join-Path $dir "Pi Web\Pi Web.exe"
-          $log = Join-Path $env:LOCALAPPDATA "Pi Web\Logs\server.log"
+          $dir = Join-Path $env:RUNNER_TEMP "tsgw-agent-app"
+          Expand-Archive packaging/windows/out/TSGW-Agent-windows-x64.zip -DestinationPath $dir
+          $exe = Join-Path $dir "TSGW Agent\TSGW Agent.exe"
+          $log = Join-Path $env:LOCALAPPDATA "TSGW Agent\Logs\server.log"
           $port = 30199
           $env:PORT = "$port"
           $env:PI_WEB_NO_OPEN = "1"
@@ -88,7 +76,7 @@ jobs:
               try { if ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 $url).StatusCode -eq 200) { return $i } } catch { Start-Sleep -Seconds 1 }
             }
             if (Test-Path $log) { Get-Content $log }
-            throw "Pi Web did not answer on $url"
+            throw "TSGW Agent did not answer on $url"
           }
           function Stop-App($app) {
             Stop-Process -Id $app.Id -Force
@@ -106,7 +94,7 @@ jobs:
           # 1. The page, the update notice, and the hard stop.
           $feed = Join-Path $env:RUNNER_TEMP "feed"
           New-Item -ItemType Directory $feed | Out-Null
-          Set-Content (Join-Path $feed "latest.json") '{"tag_name":"v99.0.0","assets":[{"name":"Pi-Web-windows-x64.zip","browser_download_url":"http://127.0.0.1:8765/Pi-Web-windows-x64.zip"}]}'
+          Set-Content (Join-Path $feed "latest.json") '{"tag_name":"v99.0.0","assets":[{"name":"TSGW-Agent-windows-x64.zip","browser_download_url":"http://127.0.0.1:8765/TSGW-Agent-windows-x64.zip"}]}'
           $server = Start-Process python -ArgumentList "-m", "http.server", "8765", "--bind", "127.0.0.1" -WorkingDirectory $feed -PassThru -WindowStyle Hidden
           $env:PI_WEB_UPDATE_URL = "http://127.0.0.1:8765/latest.json"
           $app = Start-Process -FilePath $exe -PassThru
@@ -116,7 +104,7 @@ jobs:
           $noticed = $false
           for ($i = 0; $i -lt 60 -and -not $noticed; $i++) {
             Start-Sleep -Milliseconds 500
-            $noticed = [bool](Select-String -Path $log -Pattern "Pi Web 99.0.0 is available" -SimpleMatch -Quiet)
+            $noticed = [bool](Select-String -Path $log -Pattern "TSGW Agent 99.0.0 is available" -SimpleMatch -Quiet)
           }
           if (-not $noticed) { throw "the app did not notice v99.0.0" }
           $windows = Get-Windows $app.Id
@@ -128,13 +116,13 @@ jobs:
 
           # 2. Access from other devices.
           $password = "ci-remote-password"
-          $entropy = [System.Text.Encoding]::UTF8.GetBytes("io.github.agegr.pi-web remote access")
+          $entropy = [System.Text.Encoding]::UTF8.GetBytes("io.github.tossp.tsgw-agent remote access")
           $sealed = [System.Security.Cryptography.ProtectedData]::Protect([System.Text.Encoding]::UTF8.GetBytes($password), $entropy, "CurrentUser")
-          [System.IO.File]::WriteAllBytes((Join-Path $env:LOCALAPPDATA "Pi Web\remote-access-password"), $sealed)
-          New-Item -Path "HKCU:\Software\Pi Web" -Force | Out-Null
-          Set-ItemProperty -Path "HKCU:\Software\Pi Web" -Name RemoteAccess -Value 1 -Type DWord
+          [System.IO.File]::WriteAllBytes((Join-Path $env:LOCALAPPDATA "TSGW Agent\remote-access-password"), $sealed)
+          New-Item -Path "HKCU:\Software\TSGW Agent" -Force | Out-Null
+          Set-ItemProperty -Path "HKCU:\Software\TSGW Agent" -Name RemoteAccess -Value 1 -Type DWord
           $app = Start-Process -FilePath $exe -PassThru
-          $null = Wait-Page "http://127.0.0.1:$port/login"
+          $null = Wait-Page "http://127.0.0.1:$port/login2"
           $listen = @(Get-NetTCPConnection -LocalPort $port -State Listen | ForEach-Object { $_.LocalAddress })
           "listening on: $($listen -join ', ')"
           if ($listen -notcontains "0.0.0.0") { throw "not listening on every interface" }
@@ -142,7 +130,7 @@ jobs:
           $url = "http://${ip}:$port"
           $page = & curl.exe -s -o NUL -w "%{http_code} %{redirect_url}" "$url/"
           "GET $url/ -> $page"
-          if ($page -notlike "307 *login*") { throw "the LAN address did not ask for the password" }
+          if ($page -notlike "307 *login2*") { throw "the LAN address did not ask for the password" }
           $body = Join-Path $env:RUNNER_TEMP "login.json"
           Set-Content $body '{"password":"nope-nope-nope"}' -NoNewline
           $wrong = & curl.exe -s -o NUL -w "%{http_code}" -H "Content-Type: application/json" -H "Origin: $url" --data "@$body" "$url/api/web-auth"
@@ -153,40 +141,10 @@ jobs:
           if ($wrong -ne "401" -or $right -ne "200") { throw "the password check did not hold" }
           Stop-App $app
 
-      # One artifact per architecture, so a tester downloads only the one
-      # they need (an artifact downloads as a zip of everything in it).
       - uses: actions/upload-artifact@v7
         with:
-          name: pi-web-windows-x64
-          path: packaging/windows/out/Pi-Web-windows-x64.zip
+          name: desktop-windows
+          path: |
+            packaging/windows/out/TSGW-Agent-windows-x64.zip
+            packaging/windows/out/TSGW-Agent-windows-arm64.zip
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: pi-web-windows-arm64
-          path: packaging/windows/out/Pi-Web-windows-arm64.zip
-          if-no-files-found: error
-
-  release:
-    # A pushed tag only: a manual run on a tag builds, and must not replace
-    # the zips a published release already serves.
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: pi-web-windows-*
-          merge-multiple: true
-      - name: Attach to the GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          # The macOS App workflow may create the draft at the same moment.
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "" \
-            || gh release view "$GITHUB_REF_NAME" >/dev/null
-          gh release upload "$GITHUB_REF_NAME" Pi-Web-windows-*.zip --clobber

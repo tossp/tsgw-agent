@@ -1,4 +1,4 @@
-// Pi Web.app: a menu bar shell around the pi-web launcher (bin/pi-web.js).
+// TSGW Agent.app: a menu bar shell around the tsgw-agent launcher (bin/pi-web.js).
 // It has no Dock icon (LSUIElement): the page, in a browser tab or as an
 // installed PWA, is the one window people use, so it is the one icon.
 //
@@ -12,11 +12,11 @@
 
 import AppKit
 
-let appName = "Pi Web"
+let appName = "TSGW Agent"
 let defaultPort = "30141"
 
 /// Text in the user's macOS language, from the bundle's <lang>.lproj/Localizable.strings
-/// (the languages of Pi Web's own interface). The app name is never translated.
+/// (the languages of TSGW Agent's own interface). The app name is never translated.
 func L(_ key: String, _ args: String...) -> String {
     let format = NSLocalizedString(key, comment: "")
     return args.isEmpty ? format : String(format: format, arguments: args)
@@ -64,8 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     // MARK: Port
 
-    /// Something already answers on the port: most often a Pi Web that is
-    /// running already (this app, or `pi-web` from npm), so offer to open it.
+    /// Something already answers on the port: most often a TSGW Agent that is
+    /// running already (this app, or `tsgw-agent` from npm), so offer to open it.
     private func isPortInUse(_ port: String) -> Bool {
         guard let number = UInt16(port), number > 0 else { return false }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -116,8 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let marker = target.appendingPathComponent(".complete")
         // A cleaner may have emptied the cache in part: the copy is whole only
         // with its marker and what the server starts from.
-        let needed = ["exit-with-app.cjs", "app/node_modules/@agegr/pi-web/bin/pi-web.js",
-                      "app/node_modules/@agegr/pi-web/.next/BUILD_ID"]
+        let needed = ["exit-with-app.cjs", "app/node_modules/tsgw-agent/bin/pi-web.js",
+                      "app/node_modules/tsgw-agent/.next/BUILD_ID"]
         if fm.fileExists(atPath: marker.path),
            fm.isExecutableFile(atPath: target.appendingPathComponent("node/bin/node").path),
            needed.allSatisfy({ fm.fileExists(atPath: target.appendingPathComponent($0).path) }) {
@@ -169,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         process.executableURL = runtime.appendingPathComponent("node/bin/node")
         process.arguments = [
             "-r", runtime.appendingPathComponent("exit-with-app.cjs").path,
-            runtime.appendingPathComponent("app/node_modules/@agegr/pi-web/bin/pi-web.js").path,
+            runtime.appendingPathComponent("app/node_modules/tsgw-agent/bin/pi-web.js").path,
         ]
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         var serverEnv = env
@@ -206,10 +206,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // The π menu's switch alone decides where the server listens: a
         // PI_WEB_HOSTNAME or PI_WEB_PASSWORD this app inherited (launchctl
         // setenv, open --env) must not expose it while the switch is off.
-        // Nor does it listen on the network when pi-web cannot replace the
+        // Nor does it listen on the network when tsgw-agent cannot replace the
         // preview secret its npm package ships with (bin/rotate-preview-secrets.js):
         // anyone who knows that one gets past the password.
-        let next = runtime.appendingPathComponent("app/node_modules/@agegr/pi-web/.next")
+        let next = runtime.appendingPathComponent("app/node_modules/tsgw-agent/.next")
         if RemoteAccess.enabled, let password = RemoteAccess.password, Self.canWrite(next) {
             env["PI_WEB_HOSTNAME"] = "0.0.0.0"
             env["PI_WEB_PASSWORD"] = password
@@ -220,14 +220,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         return env
     }
 
-    /// Whether pi-web can rewrite its prerender manifest here, as it does at
+    /// Whether tsgw-agent can rewrite its prerender manifest here, as it does at
     /// each start: a file it may create in the folder, and the manifest open
     /// to writing.
     private static func canWrite(_ folder: URL) -> Bool {
         let fm = FileManager.default
         let manifest = folder.appendingPathComponent("prerender-manifest.json").path
         if fm.fileExists(atPath: manifest) && !fm.isWritableFile(atPath: manifest) { return false }
-        let probe = folder.appendingPathComponent(".pi-web-write-\(getpid())")
+        let probe = folder.appendingPathComponent(".tsgw-agent-write-\(getpid())")
         guard fm.createFile(atPath: probe.path, contents: nil) else { return false }
         try? fm.removeItem(at: probe)
         return true
@@ -397,7 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")
         helper.arguments = [
             "-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.2; done; exec \"$1\"",
-            String(getpid()), appURL.appendingPathComponent("Contents/MacOS/PiWeb").path,
+            String(getpid()), appURL.appendingPathComponent("Contents/MacOS/TSGWAgent").path,
         ]
         var env = ProcessInfo.processInfo.environment
         env["PI_WEB_NO_OPEN"] = "1"

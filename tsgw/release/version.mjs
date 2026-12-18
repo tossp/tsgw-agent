@@ -5,17 +5,14 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import semver from "semver";
 
-export function deriveRelease({ base, ref, sha, run, attempt, onBranch }) {
+export function deriveRelease({ base, ref, sha, run }) {
   assert.ok(semver.valid(base) === base && !semver.prerelease(base), "Source version must be stable SemVer");
+  assert.equal(ref, "refs/heads/tsgw", "Releases are restricted to the tsgw branch");
   assert.match(sha, /^[a-f0-9]{40}$/, "Expected the full commit SHA");
-  if (ref === "refs/heads/tsgw") {
-    assert.match(run ?? "", /^[1-9][0-9]*$/, "Missing workflow run number");
-    assert.match(attempt ?? "", /^[1-9][0-9]*$/, "Missing workflow run attempt");
-    return { version: `${base}-dev.${run}.${attempt}.g${sha.slice(0, 12)}`, tag: "next" };
-  }
-  assert.equal(ref, `refs/tags/v${base}`, "Stable tag must equal the committed package version");
-  assert.equal(onBranch, true, "Stable tag commit must belong to origin/tsgw history");
-  return { version: base, tag: "latest" };
+  assert.match(run ?? "", /^[1-9][0-9]*$/, "Missing workflow run number");
+  const version = `0.1.${run}`;
+  assert.equal(semver.valid(version), version, "Invalid release version");
+  return { version, tag: "latest", sha };
 }
 
 export function prepareVersion(root = process.cwd(), env = process.env) {
@@ -28,24 +25,18 @@ export function prepareVersion(root = process.cwd(), env = process.env) {
   assert.equal(lock.packages[""].version, manifest.version);
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   assert.equal(git("rev-parse", "HEAD"), env.GITHUB_SHA, "Checkout must match the event commit");
-  let onBranch = false;
-  if (env.GITHUB_REF?.startsWith("refs/tags/")) {
-    // A missing remote ref, unrelated tag or Git failure must block publishing.
-    git("merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/tsgw");
-    onBranch = true;
-  }
   const release = deriveRelease({
     base: manifest.version, ref: env.GITHUB_REF, sha: env.GITHUB_SHA,
-    run: env.GITHUB_RUN_NUMBER, attempt: env.GITHUB_RUN_ATTEMPT, onBranch,
+    run: env.GITHUB_RUN_NUMBER,
   });
-  // All identity/config changes live in source. Only an immutable preview
-  // version is assigned to this clean CI checkout; never write back to Git.
+  // Only the release version is assigned to this clean CI checkout.
+  // Retrying the same workflow run preserves its version.
   manifest.version = release.version;
   lock.version = release.version;
   lock.packages[""].version = release.version;
   writeFileSync(resolve(root, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   writeFileSync(resolve(root, "package-lock.json"), `${JSON.stringify(lock, null, 2)}\n`);
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `version=${release.version}\ntag=${release.tag}\n`);
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `version=${release.version}\ntag=${release.tag}\nsha=${release.sha}\n`);
   return release;
 }
 

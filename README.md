@@ -2,7 +2,7 @@
 
 > **TSGW fork** — independently maintained as `tsgw-agent`.
 > Install stable: `npm install -g tsgw-agent@latest`, then run `tsgw-agent`.
-> Preview channel: `npx tsgw-agent@next`. Previews do not replace `latest`.
+> Both `latest` and `next` track the same release. [Download TSGW Agent for macOS or Windows](https://github.com/tossp/tsgw-agent/releases/latest).
 > Default login: [/login2](./tsgw/login2/README.md); `/login` remains available as the classic fallback.
 > See [TSGW releases](./tsgw/release/README.md) for publishing and [fork modules](./tsgw/AGENTS.md) for implementation and maintenance rules.
 > The upstream documentation below retains its original package and command names;
