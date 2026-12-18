@@ -608,7 +608,7 @@ function recordResult(sessionManager: SessionManager, run: SubagentRunInfo): Sub
  * child passes it on (startRpcSession() takes it from an open parent otherwise).
  */
 function childModelRuntime(parent: HostSession): ModelRuntime {
-  return parent.inner.modelRuntime;
+  return parent.inner.modelRuntime as ModelRuntime;
 }
 
 export function createSubagentController(

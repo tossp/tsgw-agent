@@ -1,7 +1,6 @@
 import type {
   AgentSessionEvent,
   BashOperations,
-  ModelRuntime,
   SessionManager,
   SettingsManager,
   SlashCommandInfo,
@@ -168,7 +167,11 @@ export interface AgentSessionLike {
   readonly autoCompactionEnabled: boolean;
   readonly autoRetryEnabled: boolean;
   readonly model: ModelLike | undefined;
-  readonly modelRuntime: ModelRuntime;
+  readonly modelRuntime: {
+    getModel: (provider: string, modelId: string) => ModelLike | undefined;
+    refresh: (options?: { allowNetwork?: boolean; providers?: string[]; signal?: AbortSignal }) => Promise<unknown>;
+    getAvailableSnapshot?: () => readonly { provider: string }[];
+  };
   readonly scopedModels?: readonly { model: { provider: string } }[];
   readonly sessionManager: SessionManager;
   readonly settingsManager: SettingsManager;

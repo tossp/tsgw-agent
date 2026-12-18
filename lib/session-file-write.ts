@@ -11,12 +11,11 @@ import type { SessionManager } from "@earendil-works/pi-coding-agent";
 export function writeUnflushedSession(
   manager: Pick<SessionManager, "getHeader" | "getEntries">,
   sessionFile: string,
-  mode?: number,
 ): boolean {
   const header = manager.getHeader();
   if (!header) return false;
   const content = [header, ...manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
   mkdirSync(dirname(sessionFile), { recursive: true });
-  writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx", mode });
+  writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
   return true;
 }
