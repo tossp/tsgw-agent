@@ -15,8 +15,9 @@
 | --- | --- |
 | `instrumentation-node.ts` / `registerNodeInstrumentation()` | 调用 `mergeCorsAllowedHosts()`，使开发和生产 Node 实例在开始服务前合并运行时 Host 配置 |
 | `lib/request-security.ts` / `isApiRequestOriginAllowed()` | 在默认跨站拒绝前调用 `getAllowedCorsOrigin()`；所有 API 路由的二次校验复用相同规则 |
-| `proxy.ts` / `proxy()`、`routeRequest()` | `withCors()` 包裹上游路由流程，覆盖预检及成功、401、403、429 响应。页面 CSP 由上游 `pageFramingHeaders()` 处理，独立于 API CORS。 |
+| `proxy.ts` / `proxy()`、`routeRequest()` | `withCors()` 统一包裹公共路由流程，仅对 API 处理预检及成功、401、403、429 响应；页面直接进入 `routeRequest()` 的公共 Host 校验，`/login2` 校验通过后公开展示。页面 CSP 由上游 `pageFramingHeaders()` 处理，独立于 API CORS。 |
 | `lib/request-security.test.mjs` / `loadSubject()` | 与现有 proxy 测试一致，通过 jiti 加载 `@/` 公共入口；保留全部原有断言 |
+| `tsgw/login2/proxy.test.mjs` / `/login2` framing 回归 | 配置允许的嵌入与跨域来源后，登录页仍只应用页面 framing 策略，不附加 API CORS 头 |
 | `bin/pi-web-options.js` / `getHelpText()` | 新增环境变量帮助行；启动参数和身份不变 |
 | `README.md` 配置表、`docs/agents/files-and-access.md` 来源校验说明 | 只保留新配置和本模块说明的薄索引 |
 | `compose.yaml` 环境变量、`docs/docker.md` 配置表 | 显式转发新变量，避免 `.env` 中设置但容器未收到 |
@@ -38,7 +39,7 @@
 在工作树根目录运行：
 
 ```sh
-node --experimental-strip-types --test tsgw/cors/*.test.mjs lib/request-security.test.mjs lib/web-auth-proxy.test.mjs lib/pi-web-options.test.mjs
+node --experimental-strip-types --test tsgw/cors/*.test.mjs lib/request-security.test.mjs lib/web-auth-proxy.test.mjs tsgw/login2/proxy.test.mjs lib/pi-web-options.test.mjs
 node_modules/.bin/tsc --noEmit --incremental false
 npm run lint
 node tsgw/cors/e2e.mjs

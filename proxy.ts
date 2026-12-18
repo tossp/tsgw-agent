@@ -33,9 +33,7 @@ function isApiPath(pathname: string): boolean {
 }
 
 export function proxy(request: NextRequest) {
-  const response = request.nextUrl.pathname === "/login2"
-    ? NextResponse.next()
-    : withCors(request, () => routeRequest(request), isApiRequestAllowed);
+  const response = withCors(request, () => routeRequest(request), isApiRequestAllowed);
   // Every page answer, the redirects and refusals included, says who may
   // frame it; see lib/frame-ancestors.ts. API answers are not pages.
   if (!isApiPath(request.nextUrl.pathname)) {
@@ -64,6 +62,9 @@ function routeRequest(request: NextRequest): NextResponse {
     }
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
   }
+
+  // Show the login2 entry for trusted hosts even when a session already exists.
+  if (request.nextUrl.pathname === "/login2") return NextResponse.next();
 
   const password = process.env.PI_WEB_PASSWORD;
   if (!isWebPasswordEnabled(password)) {
