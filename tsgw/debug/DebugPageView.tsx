@@ -5,7 +5,7 @@ import type { Locale, Translate } from "@/lib/i18n/types";
 import type { SessionInfo } from "@/lib/types";
 import { sessionRowTitle } from "@/components/SessionTree";
 import {
-  DEBUG_POLL_FAILURE_KEYS, debugServerClock, formatAgo, shortDebugId,
+  DEBUG_POLL_FAILURE_KEYS, DEBUG_POLL_MS, debugServerClock, formatAgo, shortDebugId,
   type DebugServerReading, type DebugTitleOf,
 } from "@/components/debug-panel-state";
 import { ResourceBoard } from "./ResourceBoard";
@@ -14,7 +14,7 @@ import type { LiveModelReadings } from "./live-model-observer";
 import { DashboardArt } from "./DashboardArt";
 import { DashboardOverview } from "./DashboardOverview";
 import { ObserverPanel, type ObserverTelemetry } from "./ObserverPanel";
-import { dashboardCounts, dashboardFreshness, dashboardGroups, dashboardIssues, filterDashboardGroups } from "./dashboard-state";
+import { dashboardCounts, dashboardFreshness, dashboardGroups, dashboardIssues } from "./dashboard-state";
 import { debugPageText } from "./messages";
 import styles from "./DebugPageView.module.css";
 
@@ -38,12 +38,11 @@ export function DebugPageView({ server, now, hidden, sessions, onCopy, copied, t
   const clock = reply !== null && server.receivedAt !== null ? debugServerClock(reply.now, server.receivedAt, now) : null;
   const byId = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
   const titleOf = useMemo<DebugTitleOf>(() => id => { const info = byId.get(id); return info ? sessionRowTitle(info) : null; }, [byId]);
-  const allGroups = useMemo(() => dashboardGroups(reply, sessions), [reply, sessions]);
-  const groups = useMemo(() => filterDashboardGroups(allGroups, "held", "", "", "recent"), [allGroups]);
+  const groups = useMemo(() => dashboardGroups(reply, byId), [reply, byId]);
   const resident = new Set(reply?.sessions.map(session => session.sessionId));
   const issues = Object.entries(resources).filter(([id]) => resident.has(id)).flatMap(([id, reading]) => dashboardIssues(reading.sample?.detail ?? null).map(issue => ({ ...issue, id: `${id}:${issue.id}`, source: titleOf(id) ?? shortDebugId(id) })));
-  if (!server.failure && telemetry?.inFlightSince != null && now - telemetry.inFlightSince >= 2000) issues.push({ id: "slow-poll", kind: "slowPoll", tone: "warning", name: "", count: now - telemetry.inFlightSince, source: "" });
-  const counts = dashboardCounts(reply, sessions, allGroups);
+  if (!server.failure && telemetry?.inFlightSince != null && now - telemetry.inFlightSince >= DEBUG_POLL_MS) issues.push({ id: "slow-poll", kind: "slowPoll", tone: "warning", name: "", count: now - telemetry.inFlightSince, source: "" });
+  const counts = useMemo(() => dashboardCounts(reply, byId), [reply, byId]);
   const freshness = dashboardFreshness(server, now, hidden);
   const text = (key: Parameters<typeof debugPageText>[1], params?: Parameters<typeof debugPageText>[2]) => debugPageText(locale, key, params);
   const verdict = freshness === "current" ? issues.some(issue => issue.tone === "error") ? "error" : issues.length > 0 ? "warning" : "ok" : freshness === "waiting" ? "waiting" : "warning";

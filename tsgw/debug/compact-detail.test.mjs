@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { createJiti } from "jiti";
-import { SECOND, MINUTE, LOCAL, SERVER, reply, catalog } from "./fixtures.mjs";
+import { SECOND, MINUTE, LOCAL, SERVER, reply } from "./fixtures.mjs";
 
 registerHooks({ load(url, context, nextLoad) {
   if (!url.endsWith(".module.css")) return nextLoad(url, context);
@@ -27,11 +27,10 @@ const translator = locale => (key, params) => {
 };
 const decode = html => html.replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
 const visibleText = html => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-const titleOf = id => catalog.find(entry => entry.id === id)?.name || catalog.find(entry => entry.id === id)?.firstMessage || null;
 const clockAt = now => debugServerClock(SERVER, LOCAL - 10 * SECOND, now);
 function render({ detail = reply().session, now = LOCAL, locale = "en", ...rest } = {}) {
   return decode(renderToStaticMarkup(React.createElement(DebugSessionDetailView, {
-    detail, clock: clockAt(now), titleOf, t: translator(locale), locale, id: "debug-session-s1", name: "Current chat", ...rest,
+    detail, clock: clockAt(now), t: translator(locale), locale, id: "debug-session-s1", name: "Current chat", ...rest,
   })));
 }
 
@@ -142,23 +141,9 @@ test("same-holder equal sources appear once, but each connection has its own tim
   assert.match(text, /#1 open \/ connected 5m 10s ago write 13s ago #2 open \/ connected 1m 10s ago write 13s ago/);
 });
 
-test("subagents are aligned task rows with all run/notification facts, optionally family-owned", () => {
-  const detail = reply().session;
-  Object.assign(detail.subagents.runs[0], { resumed: true, abortRequested: true, mcpWaiting: true });
-  detail.subagents.runs.push({ ...detail.subagents.runs[0], sessionId: "notes-1", parentSessionId: "sub-xyz-789", status: "failed", profile: "auditor", background: false });
-  detail.subagents.notifications = [{ sessionId: "notes-1", parentSessionId: "sub-xyz-789", since: SERVER - MINUTE }];
-  const html = render({ detail }), text = visibleText(html);
-  for (const value of ["explore the repo", "Running", "explore", "background", "resumed", "4m 10s ago", "Parent: Current chat", "abort requested", "waiting for MCP", "Weekly plan", "auditor", "Parent: explore the repo", "notifying explore the repo", "1m 10s ago"]) assert.ok(text.includes(value), value);
-  assert.equal((html.match(/class="runRow"/g) ?? []).length, 2);
-  assert.doesNotMatch(html, /class="tag"[^>]*aria-label="explore the repo/);
-  const familyOwned = render({ detail, showSubagents: false });
-  assert.doesNotMatch(familyOwned, /class="runRow"|notifying|abort requested|data-kind="subagents"/);
-  assert.match(familyOwned, /SSE ×1/);
-});
-
 test("all wrapper, process and provider facts still render, including empty/unknown cases", () => {
   const text = visibleText(render());
-  for (const value of ["Started 6m 10s ago", "Last event agent_end", "Last command prompt", "Event listeners: 1", "Created 6m 10s ago", "Extensions bound", "Process history", "started 2×", "first 30m 10s ago", "last 6m 10s ago", "closed 7m 10s ago", "Event streams", "Liveness providers", "keepalive-ext", "active · by file", "Subagents", "a run is unsettled"]) assert.ok(text.includes(value), value);
+  for (const value of ["Started 6m 10s ago", "Last event agent_end", "Last command prompt", "Event listeners: 1", "Created 6m 10s ago", "Extensions bound", "Process history", "started 2×", "first 30m 10s ago", "last 6m 10s ago", "closed 7m 10s ago", "Event streams", "Liveness providers", "keepalive-ext", "active · by file"]) assert.ok(text.includes(value), value);
   const detail = reply().session;
   detail.lifecycle = null; detail.providers = []; detail.eventStreams = []; detail.mcp.servers = [];
   let empty = render({ detail });

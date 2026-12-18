@@ -9,7 +9,7 @@ const { resourceFamilies } = await jiti.import("./resource-families.ts");
 const info = (id, extra = {}) => ({ ...catalog[0], id, name: "Same display name", ...extra });
 const child = (id, parentSessionId) => info(id, { relation: { kind: "subagent", parentSessionId, profile: "review", description: `Check ${id}`, status: "running" } });
 function families(summaries, entries) {
-  return resourceFamilies(dashboardGroups({ ...reply(), sessions: summaries }, entries), new Set(summaries.map(row => row.sessionId)));
+  return resourceFamilies(dashboardGroups({ ...reply(), sessions: summaries }, new Map(entries.map(entry => [entry.id, entry]))), new Set(summaries.map(row => row.sessionId)));
 }
 
 test("independent roots in one project form separate cells, each retaining only its actual children", () => {
@@ -48,7 +48,7 @@ test("missing metadata preserves orphan identity and different projects do not m
 });
 
 test("a family disappears when its last resident exits, even if stale grouped rows remain", () => {
-  const groups = dashboardGroups(reply(), catalog);
+  const groups = dashboardGroups(reply(), new Map(catalog.map(entry => [entry.id, entry])));
   const cells = resourceFamilies(groups, new Set(["notes-1"]));
   assert.deepEqual(cells.map(cell => cell.id), ["notes-1"]);
   assert.deepEqual(resourceFamilies(groups, new Set()), []);

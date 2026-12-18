@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import { createJiti } from "jiti";
 import { chromium } from "playwright";
-import { LOCAL, SERVER, SECOND, reply, catalog } from "./fixtures.mjs";
+import { LOCAL, SERVER, SECOND, reply } from "./fixtures.mjs";
 registerHooks({ load(url, context, nextLoad) {
   if (!url.endsWith(".module.css")) return nextLoad(url, context);
   return { format: "module", shortCircuit: true, source: "export default new Proxy({}, { get: (_, key) => String(key) });" };
@@ -24,20 +24,17 @@ const locales = { en: enLocale, "zh-CN": zhCNLocale };
 function render({ detail, locale = "en" }) {
   return renderToStaticMarkup(React.createElement(DebugSessionDetailView, {
     detail, clock: debugServerClock(SERVER, LOCAL - 10 * SECOND, LOCAL),
-    titleOf: id => catalog.find(entry => entry.id === id)?.name || catalog.find(entry => entry.id === id)?.firstMessage || null,
     t: (key, params) => interpolateMessage(locales[locale].messages[key], params),
     locale, id: "fixture-resource", name: "Inert resource fixture",
   }));
 }
 
 /** Real CSS geometry with inert static markup: no server, API, model or task is touched. */
-function denseFixture(children = 2) {
+function denseFixture() {
   const detail = reply().session;
   detail.mcp.problems = 0;
   detail.mcp.servers = ["files", "gitlab", "calendar", "notes", "browser", "storage", "search"].map(name => ({ name, scope: "global", state: "connected", released: false, hasError: false }));
   detail.eventStreams = Array.from({ length: 3 }, () => ({ ...detail.eventStreams[0] }));
-  detail.subagents.runs = Array.from({ length: children }, (_, i) => ({ ...detail.subagents.runs[0], sessionId: `child-${i}`, profile: i ? "review" : "explore" }));
-  detail.subagents.active = children > 0;
   return detail;
 }
 
@@ -55,17 +52,12 @@ test("800–1100px resource rows fit three families without reducing fonts or hi
         hidden: [...document.querySelectorAll(".detail *")].filter(el => ["hidden", "clip"].includes(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight).length,
         fonts: [...document.querySelectorAll(".detail *")].map(el => parseFloat(getComputedStyle(el).fontSize)),
       }));
-      t.diagnostic(`${locale} ${width}px: two-subagent family ${dimensions.height}px`);
-      assert.ok(dimensions.height < 210, JSON.stringify({ locale, width, ...dimensions }));
+      t.diagnostic(`${locale} ${width}px: resource detail ${dimensions.height}px`);
+      assert.ok(dimensions.height < (locale === "en" && width === 800 ? 150 : 210), JSON.stringify({ locale, width, ...dimensions }));
       assert.equal(dimensions.overflow, false);
       assert.equal(dimensions.hidden, 0);
       assert.ok(Math.min(...dimensions.fonts) >= 11);
-      assert.equal(await page.locator(".runRow").count(), 6);
     }
-    await page.setContent(`<style>body{margin:0;font-family:Arial,sans-serif;--dbg-mono:monospace}main{width:800px}${css}</style><main>${render({ detail: denseFixture(0) })}</main>`);
-    const idleHeight = await page.locator(".detail").evaluate(el => el.getBoundingClientRect().height);
-    t.diagnostic(`800px normal/no task family ${idleHeight}px`);
-    assert.ok(idleHeight < 150, String(idleHeight));
     await page.setViewportSize({ width: 390, height: 900 });
     await page.setContent(`<style>body{margin:0;font-family:Arial,sans-serif}${css}</style>${render({ detail: denseFixture() })}`);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);

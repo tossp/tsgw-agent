@@ -1,8 +1,7 @@
-import { createDebugPoller, DEBUG_POLL_MS, type DebugPollerOptions } from "@/components/debug-panel-state";
+import { createDebugPoller, DEBUG_POLL_MS, DEBUG_POLL_TIMEOUT_MS, type DebugPollerOptions } from "@/components/debug-panel-state";
 import type { SessionInfo } from "@/lib/types";
 
 export const CATALOG_REFRESH_MS = 30_000;
-const CATALOG_TIMEOUT_MS = 5000;
 
 export interface CatalogTelemetry {
   inFlightSince: number | null;
@@ -39,7 +38,7 @@ export function createDebugPageObserver(options: Options) {
     const startedAt = now();
     catalog = { ...catalog, inFlightSince: startedAt };
     let failed = false;
-    const timer = startTimer(() => controller.abort(), CATALOG_TIMEOUT_MS);
+    const timer = startTimer(() => controller.abort(), DEBUG_POLL_TIMEOUT_MS);
     try {
       const response = await options.fetch("/api/sessions", { cache: "no-store", signal: controller.signal });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);

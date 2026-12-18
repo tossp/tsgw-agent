@@ -153,7 +153,7 @@ function ResourceRow({ row, familyRoot, residentIds, resources, liveModels, now,
       </div>
       {run && <div className={styles.runFacts}><span>{t("debug.server.subagents")}: {translateDebugCode(run.run.status, DEBUG_RUN_STATUS_KEYS, t)}</span><RunFacts {...run} now={now} titleOf={titleOf} t={t} locale={locale} /></div>}
       {reading?.failure && <p className={styles.warning}>{text("resource.failed")}</p>}
-      {detail && clock ? <DebugSessionDetailView detail={detail} clock={clock} titleOf={titleOf} t={t} locale={locale} id={`debug-session-${row.id}`} name={name} role={role} showSubagents={false} /> : <div className={styles.pending} id={`debug-session-${row.id}`}>
+      {detail && clock ? <DebugSessionDetailView detail={detail} clock={clock} t={t} locale={locale} id={`debug-session-${row.id}`} name={name} role={role} /> : <div className={styles.pending} id={`debug-session-${row.id}`}>
         {row.summary && <SummaryIdle summary={row.summary} clock={summaryClock} idleTimeoutMs={idleTimeoutMs} t={t} locale={locale} />}
         <p className={styles.unread}>{text("resource.unread")}</p>
       </div>}

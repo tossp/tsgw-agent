@@ -1,5 +1,5 @@
 import { agentStatusUrl } from "@/lib/agent-client";
-import type { DebugPollerOptions } from "@/components/debug-panel-state";
+import { DEBUG_POLL_TIMEOUT_MS, type DebugPollerOptions } from "@/components/debug-panel-state";
 
 export interface LiveModelReading {
   model: { id: string; provider: string } | null;
@@ -29,7 +29,7 @@ export function createLiveModelObserver(options: Options) {
     const controller = new AbortController();
     const request = { id, controller, valid: true };
     active = request;
-    const timer = startTimer(() => controller.abort(), 5000);
+    const timer = startTimer(() => controller.abort(), DEBUG_POLL_TIMEOUT_MS);
     let value: LiveModelReading;
     try {
       const response = await options.fetch(agentStatusUrl(id), { cache: "no-store", signal: controller.signal });

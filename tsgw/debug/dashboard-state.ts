@@ -1,19 +1,8 @@
 import type { DebugSessionDetail, DebugSessionSummary, DebugSnapshotResponse } from "@/lib/debug-types";
 import type { SessionInfo } from "@/lib/types";
-import { projectNameOf } from "@/lib/session-tree";
-import { sessionRowTitle } from "@/components/SessionTree";
-import { workspaceKeyOf } from "@/lib/workspace-memory";
-import { groupDebugSessions, type DebugServerReading, type DebugSessionGroup, type DebugSessionRow } from "@/components/debug-panel-state";
+import { DEBUG_POLL_MS, groupDebugSessions, type DebugServerReading, type DebugSessionGroup } from "@/components/debug-panel-state";
 
-export type TaskFilter = "all" | "held" | "running" | "awaiting" | "subagents" | "catalog";
-export type TaskSort = "recent" | "name";
-
-/**
- * Runtime totals for the board's summary strip. `held`/`running`/`awaiting`/`subagents`/`catalog`/
- * `total` keep their published meaning; the role fields split the runtime snapshot further so
- * non-subagent sessions (including side chats) and subagents are counted apart. A fork is a top-level session, never a
- * delegation. A context parent is not resident, so it is in none of the activity counts.
- */
+/** Runtime totals for the board's summary strip. Context parents are excluded. */
 export interface DashboardCounts {
   /** Wrapper summaries: the sessions the server holds right now. */
   held: number;
@@ -21,12 +10,6 @@ export interface DashboardCounts {
   running: number;
   /** Held sessions waiting for the user, both roles. */
   awaiting: number;
-  /** Held sessions with the summary flag, excluding catalog-confirmed side chats. */
-  subagents: number;
-  /** Catalog entries with no wrapper summary: saved history, runtime state unknown. */
-  catalog: number;
-  /** The union of held and catalog ids. */
-  total: number;
   /** Held non-subagent sessions; forks and side chats included. */
   ordinary: number;
   /** Held ordinary sessions executing. */
@@ -35,11 +18,6 @@ export interface DashboardCounts {
   subagentResident: number;
   /** Held subagents executing. */
   subagentRunning: number;
-  /**
-   * Non-resident parents kept only as context because a resident subagent needs its family root.
-   * They are placeholders: not held, not running, and they hide no resident subagent.
-   */
-  contextParents: number;
 }
 export interface DashboardIssue {
   id: string;
@@ -74,56 +52,9 @@ export function dashboardIssues(detail: DebugSessionDetail | null): DashboardIss
   return issues;
 }
 
-/** Keep runtime families intact. Catalog-only rows are explicitly separate, not synthetic summaries. */
-export function dashboardGroups(reply: DebugSnapshotResponse | null, catalog: readonly SessionInfo[]): DebugSessionGroup[] {
-  const byId = new Map(catalog.map(info => [info.id, info]));
-  // The host groups only delegated subagents. Side chats remain independent roots in their
-  // project, with their source shown by the board; a copied chat is not a delegated task.
-  const groups = reply ? groupDebugSessions(reply.sessions, byId, null) : [];
-  const listed = new Set(groups.flatMap(group => group.rows.map(row => row.id)));
-  const catalogGroups = new Map<string, DebugSessionGroup>();
-  for (const info of catalog) {
-    if (listed.has(info.id)) continue;
-    const key = `catalog:${workspaceKeyOf(info)}`;
-    let group = catalogGroups.get(key);
-    if (!group) {
-      group = { key, name: projectNameOf(info.projectRoot ?? info.cwd), rows: [] };
-      catalogGroups.set(key, group);
-    }
-    group.rows.push({ id: info.id, info, summary: null, depth: 0, placeholder: false, current: false });
-  }
-  return [...groups, ...catalogGroups.values()];
-}
-
-export function filterDashboardGroups(groups: readonly DebugSessionGroup[], filter: TaskFilter, query: string, project: string, sort: TaskSort): DebugSessionGroup[] {
-  const needle = query.trim().toLocaleLowerCase();
-  const matches = (row: DebugSessionRow, projectName: string | null) => {
-    const summary = row.summary;
-    const child = dashboardRole(summary, row.info) === "subagent";
-    if (filter === "held" && !summary) return false;
-    if (filter === "running" && (!summary?.running || summary.awaitingInput)) return false;
-    if (filter === "awaiting" && !summary?.awaitingInput) return false;
-    if (filter === "subagents" && (!summary || !child)) return false;
-    if (filter === "catalog" && summary) return false;
-    if (!needle) return true;
-    return [row.id, row.info?.name, row.info?.cwd, row.info?.projectRoot, projectName, row.info?.firstMessage, row.info?.relation?.kind === "subagent" ? row.info.relation.description : undefined].some(value => value?.toLocaleLowerCase().includes(needle));
-  };
-  return groups.filter(group => !project || group.key.replace(/^catalog:/, "") === project).map(group => {
-    const families: DebugSessionRow[][] = [];
-    for (const row of group.rows) {
-      if (row.depth === 0 || families.length === 0) families.push([]);
-      families[families.length - 1].push(row);
-    }
-    const selected = families.map(family => {
-      const matching = family.filter(row => matches(row, group.name));
-      if (matching.length === 0) return [];
-      if (filter === "catalog") return matching.map(row => ({ ...row, depth: 0 as const, placeholder: false }));
-      // Keep a runtime parent as context; never sort a matching child away from its family.
-      return family[0].depth === 0 && !matching.includes(family[0]) ? [family[0], ...matching] : matching;
-    }).filter(family => family.length > 0);
-    if (sort === "name") selected.sort((a, b) => (a[0].info ? sessionRowTitle(a[0].info) : a[0].id).localeCompare(b[0].info ? sessionRowTitle(b[0].info) : b[0].id));
-    return { ...group, rows: selected.flat() };
-  }).filter(group => group.rows.length > 0);
+/** The host groups resident sessions with their delegated families and context roots. */
+export function dashboardGroups(reply: DebugSnapshotResponse | null, byId: ReadonlyMap<string, SessionInfo>): DebugSessionGroup[] {
+  return reply ? groupDebugSessions(reply.sessions, byId, null) : [];
 }
 
 const executing = (summary: DebugSessionSummary): boolean => summary.running && !summary.awaitingInput;
@@ -143,15 +74,8 @@ export const DASHBOARD_ROLE_KEYS = {
   ordinary: "dense.main", subagent: "dense.child", side: "dense.side", unknown: "board.unknown",
 } as const;
 
-/** `groups` let a caller that already has this snapshot's families skip grouping them again. */
-export function dashboardCounts(
-  reply: DebugSnapshotResponse | null,
-  catalog: readonly SessionInfo[],
-  groups: readonly DebugSessionGroup[] = dashboardGroups(reply, catalog),
-): DashboardCounts {
+export function dashboardCounts(reply: DebugSnapshotResponse | null, byId: ReadonlyMap<string, SessionInfo>): DashboardCounts {
   const summaries = reply?.sessions ?? [];
-  const byId = new Map(catalog.map(info => [info.id, info]));
-  const held = new Set(summaries.map(summary => summary.sessionId));
   let ordinary = 0;
   let ordinaryRunning = 0;
   let subagentResident = 0;
@@ -165,21 +89,14 @@ export function dashboardCounts(
       if (executing(summary)) ordinaryRunning += 1;
     }
   }
-  // A placeholder is exactly a family root the server holds no summary for; it exists because a
-  // resident subagent pointed at it. Catalog-only groups and unlisted rows are never placeholders.
-  const contextParents = groups.reduce((count, group) => count + group.rows.filter(row => row.placeholder).length, 0);
   return {
     held: summaries.length,
-    running: summaries.filter(executing).length,
+    running: ordinaryRunning + subagentRunning,
     awaiting: summaries.filter(summary => summary.awaitingInput).length,
-    subagents: summaries.filter(summary => summary.subagent && byId.get(summary.sessionId)?.relation?.kind !== "side").length,
-    catalog: catalog.filter(info => !held.has(info.id)).length,
-    total: new Set([...catalog.map(info => info.id), ...held]).size,
     ordinary,
     ordinaryRunning,
     subagentResident,
     subagentRunning,
-    contextParents,
   };
 }
 
@@ -187,5 +104,5 @@ export function dashboardFreshness(server: DebugServerReading, now: number, hidd
   if (server.failure) return "stale";
   if (hidden) return "hidden";
   if (!server.reply || server.receivedAt === null) return "waiting";
-  return now - server.receivedAt > 6000 ? "stale" : "current";
+  return now - server.receivedAt > 3 * DEBUG_POLL_MS ? "stale" : "current";
 }

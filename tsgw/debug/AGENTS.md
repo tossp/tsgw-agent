@@ -15,8 +15,8 @@
 | `page-observer.ts`：`createDebugPageObserver()`；`resource-observer.ts`：`createResourcePageObserver()` | 复用宿主 Debug 轮询器，读取目录并计量；按驻留集合公平轮换详情、隔离缓存与失败、退出清理。 |
 | `live-model-observer.ts`：`createLiveModelObserver()` | 串行读取当前模型／思考状态，过滤并缓存所需字段；退出时永久失效旧请求，防止同 ID 再次驻留后收到旧结果。 |
 | `DebugPageView.tsx`：`DebugPageView()`；`DashboardOverview.tsx`：`DashboardOverview()`；`ObserverPanel.tsx`：`ObserverPanel()` | 页面分区、概览、关注信号、服务器资源及本页轮询实测数据。 |
-| `dashboard-state.ts`：`dashboardRole()`、`dashboardCounts()`、`dashboardGroups()`、`filterDashboardGroups()`、`dashboardIssues()`、`dashboardFreshness()` | 目录与快照角色适配、计数、家族分组、驻留过滤、问题提取和新鲜度；页面固定驻留视图，保留的纯辅助筛选不代表存在筛选 UI。 |
-| `resource-families.ts`：`resourceFamilies()`；`ResourceBoard.tsx`：`ResourceBoard()`、`ResourceRow()`、`SummaryIdle()` | 依宿主家族边界拆分资源单元，展示成员、关系上下文及尚未采样的真实 summary 回收时间。 |
+| `dashboard-state.ts`：`dashboardRole()`、`dashboardCounts()`、`dashboardGroups()`、`dashboardIssues()`、`dashboardFreshness()` | 目录与快照角色适配、驻留计数、复用宿主家族分组、问题提取和新鲜度；分组与计数共用目录 ID 索引。 |
+| `resource-families.ts`：`resourceFamilies()`；`ResourceBoard.tsx`：`ResourceBoard()`、`ResourceRow()`、`SummaryIdle()` | 依宿主家族边界拆分资源单元，展示成员、关系上下文、子代理运行记录与父级通知，以及尚未采样的真实 summary 回收时间。 |
 | `DebugSessionDetail.tsx`：`DebugSessionDetailView()`、`streamGroups()`、`Tag()` | 完整资源事实、按 holder 归组的逐连接明细、MCP 服务器及独立宿主／执行灯态。 |
 | `DebugPageView.module.css`、`resources.module.css`、`detail.module.css`、`DashboardArt.tsx`、`*messages.ts` | 模块配色、分区和家族网格、紧凑明细、品牌素材、三语言及减少动态效果。 |
 
@@ -35,9 +35,9 @@
 | 宿主文件／具体接口 | 必须复核的契约 |
 | --- | --- |
 | `lib/debug-types.ts`：`DebugSnapshotResponse`、`DebugSessionSummary`、`DebugSessionDetail`；`lib/debug-snapshot.ts`：`buildDebugSnapshot()`；`app/api/agent/debug/route.ts`：`GET()` | wrapper／流定义驻留集合，摘要与详情含各自快照时钟；读取不启动 wrapper、不续租、不开流、不调用 `send()`。明细会查询保活 provider 状态，摘要只计登记数量；每源异常回退不等于健康。 |
-| `lib/agent-session-wrapper.ts`：`AgentSessionWrapper.getDebugSnapshot()`、`send()` 的 `get_state` 分支 | `subagent` 实为 `suppressCompletionNotifications`，侧聊也可为 true。`dashboardRole()` 优先目录 side 关系；侧聊计入 ordinary，已确认侧聊从标志子代理数排除，角色子代理数兼容目录 subagent 关系。目录缺失仍存在身份回退限制。 |
+| `lib/agent-session-wrapper.ts`：`AgentSessionWrapper.getDebugSnapshot()`、`send()` 的 `get_state` 分支 | `subagent` 实为 `suppressCompletionNotifications`，侧聊也可为 true。`dashboardRole()` 优先目录 side 关系；侧聊计入 ordinary，运行态子代理计数兼容目录 subagent 关系及摘要标志。目录缺失仍存在身份回退限制。 |
 | `lib/agent-client.ts`：`agentStatusUrl()`；`app/api/agent/[id]/route.ts`：`GET()`；上述 `send()` | `systemPrompt=0`，只查已有存活 wrapper，冷会话返回 `running=false`；模型／思考字段来自当前状态。`get_state` 不更新最近命令或 idle；接口可能等待扩展绑定，本页需保持超时取消。响应仍有其他字段，不扩大本模块缓存与复制范围。 |
-| `components/debug-panel-state.ts`：`createDebugPoller()`、`groupDebugSessions()`、`debugStatusState()`、`debugServerClock()` 及格式化辅助 | 单在途、5 秒取消、隐藏暂停、失败保留原采样时间；普通／侧聊／子代理状态判定一致，服务端时间加本页经过时长推算倒计时，不将检查时间当关闭保证。 |
+| `components/debug-panel-state.ts`：`createDebugPoller()`、`groupDebugSessions()`、`debugStatusState()`、`debugServerClock()`、`DEBUG_POLL_MS`、`DEBUG_POLL_TIMEOUT_MS` 及格式化辅助 | 单在途、5 秒取消、隐藏暂停、失败保留原采样时间；普通／侧聊／子代理状态判定一致，服务端时间加本页经过时长推算倒计时，不将检查时间当关闭保证。 |
 | `app/api/sessions/route.ts`：`GET()`；`lib/types.ts`：`SessionInfo` 及关系类型；`lib/session-tree.ts`：`projectNameOf()`；`lib/workspace-memory.ts`：`workspaceKeyOf()`；`components/SessionTree.tsx`：`sessionRowTitle()` | 目录提供名称／项目／分支与关系，不是任务执行记录；家族只按委派关系组织，fork／side 独立成根。非驻留父级仅作关系上下文，不增加资源、计数或请求。 |
 | `components/mcp-config-helpers.ts`：`MCP_SESSION_STATE_KEYS`；`lib/page-debug.ts`：`readHttpProtocol()`、`readPageVisibility()`、`startPageVisibilityTracking()` | MCP 状态翻译与未知值回退；`mcp.active`／`mcp.runActive` 保持独立，执行灯不表示工具调用。本页协议／可见性不能代表其他聊天页的客户端内存或连接池。 |
 | `hooks/useI18n.tsx`：`useI18n()`；`hooks/useTheme.ts`：`useTheme()`；`lib/i18n/types.ts`：`Locale`、`Translate`；`lib/i18n/format.ts`：`translateMessage()`；`lib/clipboard.ts`：`copyText()` | 本地三语言字典、主题与剪贴板依赖；未提供本地字典的界面语言回退到英文。大盘配色局限模块，不扩散自有文案到全局字典。 |

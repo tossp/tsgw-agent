@@ -6,9 +6,9 @@ import type { DebugSessionDetail as DebugSessionDetailData, DebugEventStream } f
 import { MCP_SESSION_STATE_KEYS } from "@/components/mcp-config-helpers";
 import { translateMessage } from "@/lib/i18n/format";
 import {
-  DEBUG_RUN_STATUS_KEYS, barFraction, formatAgo, formatBytes, formatCountdown, joinParts,
+  barFraction, formatAgo, formatBytes, formatCountdown, joinParts,
   mcpServerTone, shortDebugId, translateDebugCode,
-  type DebugServerClock, type DebugTitleOf, type DebugTone,
+  type DebugServerClock, type DebugTone,
 } from "@/components/debug-panel-state";
 import { debugPageText, type DebugPageKey } from "./messages";
 import { dashboardRole, type DashboardRole } from "./dashboard-state";
@@ -18,15 +18,12 @@ export interface DebugSessionDetailViewProps {
   /** Only this session's answer; reading it starts or renews nothing. */
   detail: DebugSessionDetailData;
   clock: DebugServerClock;
-  titleOf: DebugTitleOf;
   t: Translate;
   locale: Locale;
   id: string;
   name: string;
   /** Catalog-corrected role from the board, shared by summary and wrapper badges. */
   role?: DashboardRole;
-  /** Family rows may render these same runs/notifications themselves. Defaults to true. */
-  showSubagents?: boolean;
 }
 
 const DETAIL_EN = {
@@ -114,12 +111,9 @@ function streamGroups(streams: DebugEventStream[]) {
   }
   return groups;
 }
-const RUN_TONES: Partial<Record<string, DebugTone>> = {
-  starting: "accent", running: "accent", completed: "ok", failed: "error", aborted: "warning", interrupted: "warning",
-};
 
 /** All records are readable by default; no disclosures, timers, requests or truncating heights. */
-export function DebugSessionDetailView({ detail, clock, titleOf, t, locale, id, name, role = dashboardRole(detail.wrapper), showSubagents = true }: DebugSessionDetailViewProps) {
+export function DebugSessionDetailView({ detail, clock, t, locale, id, name, role = dashboardRole(detail.wrapper) }: DebugSessionDetailViewProps) {
   const text = (key: DebugPageKey, params?: Record<string, string | number>) => debugPageText(locale, key, params);
   const local = (key: DebugDetailKey, params?: Record<string, string | number>) => translateMessage(locale, key, DEBUG_DETAIL_MESSAGES, params);
   const ago = (at: number) => formatAgo(clock.age(at), t);
@@ -143,7 +137,6 @@ export function DebugSessionDetailView({ detail, clock, titleOf, t, locale, id, 
     run?.replacement && t("debug.run.replacement", { kind: run.replacement }),
     wrapper?.awaitingInput && t("debug.overlay.awaiting"),
   ].filter((chip): chip is string => Boolean(chip));
-  const subagents = detail.subagents;
   const mcp = detail.mcp;
   const mcpRelease = mcp && mcp.idleReleaseAt !== null && mcp.idleMs > 0 ? clock.remaining(mcp.idleReleaseAt) : null;
 
@@ -255,28 +248,5 @@ export function DebugSessionDetailView({ detail, clock, titleOf, t, locale, id, 
         ]} /> : <span className={d.empty}>{t("debug.none")}</span>}
       </Row>
     </div>
-
-    {showSubagents && (subagents.active || subagents.runs.length > 0 || subagents.notifications.length > 0) && <Row title={t("debug.server.subagents")} kind="subagents">
-      {subagents.active && <span className={d.subagentNote}>{t("debug.server.subagentsActive")}</span>}
-      <div className={d.runRows}>{subagents.runs.map((item, index) => {
-        const tone = RUN_TONES[item.status] ?? "muted";
-        return <div className={d.runRow} key={`${item.sessionId}:${index}`} data-tone={tone}>
-          <span className={d.runName}><Lamp tone={tone} pulse={item.status === "running" || item.status === "starting"} />{titleOf(item.sessionId) ?? item.profile ?? shortDebugId(item.sessionId)}</span>
-          <span>{translateDebugCode(item.status, DEBUG_RUN_STATUS_KEYS, t)}</span>
-          <Facts items={[item.profile, item.background && t("debug.server.background"), item.resumed && t("debug.server.resumed")]} />
-          <span className={d.fact}>{item.dispatchedAt !== null ? ago(item.dispatchedAt) : "—"}</span>
-          <span className={d.fact}>{text("board.parent", { name: titleOf(item.parentSessionId) ?? shortDebugId(item.parentSessionId) })}</span>
-          {(item.abortRequested || item.mcpWaiting) && <span className={d.runWarnings}>
-            {item.abortRequested && <span className={d.warnLine}>{t("debug.server.abortRequested")}</span>}
-            {item.mcpWaiting && <span className={d.warnLine}>{t("debug.run.waitingForMcp")}</span>}
-          </span>}
-        </div>;
-      })}</div>
-      {subagents.notifications.map((notification, index) => <span key={`${notification.sessionId}:${index}`} className={d.warnLine}>{joinParts([
-        titleOf(notification.sessionId) ?? shortDebugId(notification.sessionId),
-        t("debug.server.notifying", { parent: titleOf(notification.parentSessionId) ?? shortDebugId(notification.parentSessionId) }),
-        notification.since !== null && ago(notification.since),
-      ])}</span>)}
-    </Row>}
   </div>;
 }

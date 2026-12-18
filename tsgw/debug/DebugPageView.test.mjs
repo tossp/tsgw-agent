@@ -160,6 +160,25 @@ test("resident subagents retain profile, assignment, direct parent and explicitl
   assert.match(visibleText(resource(render({ sessions: info }), "sub-xyz-789")), /Catalog subagent status: failed/i);
 });
 
+test("family rows retain run facts, non-resident run records and notifications without duplicate detail rows", () => {
+  const answer = reply();
+  const detail = answer.session;
+  Object.assign(detail.subagents.runs[0], { resumed: true, abortRequested: true, mcpWaiting: true });
+  const historical = { ...catalog[1], id: "past-run", name: "Past run" };
+  detail.subagents.runs.push({ ...detail.subagents.runs[0], sessionId: historical.id, parentSessionId: "sub-xyz-789", status: "failed", profile: "auditor", background: false });
+  detail.subagents.notifications = [{ sessionId: historical.id, parentSessionId: "sub-xyz-789", since: SERVER - MINUTE }];
+  const html = render({ server: server({ reply: answer }), sessions: [...catalog, historical] });
+  const child = visibleText(resource(html, "sub-xyz-789"));
+  for (const value of ["Running", "explore", "background", "resumed", "4m 10s ago", "Parent: Current chat", "abort requested", "waiting for MCP"]) assert.ok(child.toLowerCase().includes(value.toLowerCase()), value);
+  const records = [...html.matchAll(/<div class="runRecord">(.*?)<\/div>/gs)];
+  assert.equal(records.length, 1);
+  const record = visibleText(records[0][1]);
+  for (const value of ["Past run", "auditor", "failed", "Parent: explore the repo", "Current chat", "abort requested", "waiting for MCP"]) assert.ok(record.toLowerCase().includes(value.toLowerCase()), value);
+  assert.match(visibleText(resource(html, "s1")), /Past run · notifying explore the repo · 1m 10s ago/i);
+  assert.ok(!ids(html).includes(historical.id));
+  assert.doesNotMatch(html, /data-kind="subagents"/);
+});
+
 test("binding, failed, disposed, released and resource read failures stay visible", () => {
   const answer = reply(); answer.session.wrapper.extensions = "binding"; answer.session.mcp.disposed = true; answer.session.mcp.servers[0].released = true;
   let text = visibleText(render({ server: server({ reply: answer }) }));
@@ -323,12 +342,12 @@ test("side wrapper identity remains catalog-corrected without a summary and with
   detail.subagents = reply().session.subagents;
   const info = { ...catalog[0], id: detail.sessionId, relation: { kind: "side", parentSessionId: "s1" } };
   const html = decode(renderToStaticMarkup(React.createElement(DebugSessionDetailView, {
-    detail, role: dashboardRole(detail.wrapper, info), showSubagents: false,
-    clock: debugServerClock(SERVER, LOCAL - SECOND, LOCAL), titleOf: () => null,
+    detail, role: dashboardRole(detail.wrapper, info),
+    clock: debugServerClock(SERVER, LOCAL - SECOND, LOCAL),
     t, locale: "en", id: "side-wrapper", name: "Side investigation",
   })));
   assert.match(html, />Side chat<\/span>/);
-  assert.doesNotMatch(html, /subagent|data-kind="subagents"|class="runRow"/i);
+  assert.doesNotMatch(html, /subagent/i);
   for (const value of ["SSE ×1", "Process history", "MCP", "Reap check"]) assert.ok(visibleText(html).includes(value), value);
 });
 
