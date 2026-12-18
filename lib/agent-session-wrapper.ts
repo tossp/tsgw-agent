@@ -1330,7 +1330,7 @@ export class AgentSessionWrapper {
   }
 
   private emit(event: AgentEvent): void {
-    this.agentTracer.withScope(() => reportCatAgentEvent(event, this.sessionId), event);
+    reportCatAgentEvent(event, this.sessionId, this.agentTracer);
     // A session_start handler that throws as the session starts is one of its startup issues, as
     // pi's TUI shows it then: every stream the page opens hears it, not only one open at that moment.
     if (event.type === "extension_error" && event.event === "session_start" && this.startupNotices && !this.extensionsBound) {

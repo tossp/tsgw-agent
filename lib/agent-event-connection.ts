@@ -1,5 +1,5 @@
 import type { AgentWireEvent } from "./agent-events";
-import { reportCatError } from "../tsgw/cat-monitoring";
+import { reportCatStreamFailure } from "../tsgw/cat-monitoring";
 import type { DebugEventConnectionSnapshot, DebugStreamCloseReason } from "./debug-types";
 
 export interface AgentEventSourceLike {
@@ -153,11 +153,7 @@ export class AgentEventConnection {
       // A once-ready EventSource may otherwise remain CONNECTING indefinitely.
       this.lastClose = { reason: "stuck", at: Date.now() };
       const closed = new AgentEventConnectionError("closed");
-      reportCatError(closed, {
-        source: "agent-events",
-        session_id: connection.sessionId,
-        reason: closed.status,
-      });
+      reportCatStreamFailure(connection.sessionId, closed, "stuck");
       this.discard(connection, closed);
     }
   }
@@ -176,11 +172,7 @@ export class AgentEventConnection {
       const message = error instanceof Error ? error.message : String(error);
       this.lastError = { reason: "error", message, at: Date.now() };
       const connectionError = new AgentEventConnectionError("closed", message);
-      reportCatError(connectionError, {
-        source: "agent-events",
-        session_id: sessionId,
-        reason: connectionError.status,
-      });
+      reportCatStreamFailure(sessionId, connectionError, "error");
       throw connectionError;
     }
     this.opens += 1;
@@ -286,11 +278,7 @@ export class AgentEventConnection {
     // A real failure of this stream: a readiness timeout, a refused start, an error event,
     // or a ready stream gone silent. A discard on its own is not one — a manual close, a
     // session switch and a hidden page releasing its stream all pass through `discard`.
-    reportCatError(error, {
-      source: "agent-events",
-      session_id: connection.sessionId,
-      reason: error.status,
-    });
+    reportCatStreamFailure(connection.sessionId, error, reason);
     this.discard(connection, error);
     if (error.status === "startup_error") this.stopRetrying();
     else this.scheduleRetry(connection.sessionId);

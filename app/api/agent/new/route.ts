@@ -101,12 +101,15 @@ export async function POST(req: Request) {
       thinkingLevel: state.thinkingLevel,
     });
   } catch (error) {
-    reportCatError(error, { source: "agent-new", operation: commandType, status: 500 });
+    const status = httpErrorStatus(error);
+    if (status >= 500) {
+      reportCatError(error, { source: "agent-new", operation: commandType, status });
+    }
     return NextResponse.json({
       error: errorMessage(error),
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),
-    }, { status: httpErrorStatus(error) });
+    }, { status });
   }
 }

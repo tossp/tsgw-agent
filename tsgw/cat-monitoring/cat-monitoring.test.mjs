@@ -73,11 +73,15 @@ test("reporting preserves actual exceptions and provider failures without adding
   try {
     reportCatError(new Error("connection failed"), { source: "test", session_id: "session-a" });
     reportCatError(new DOMException("stopped", "AbortError"), { source: "test" });
+    const scoped = [];
+    const tracer = { withScope(capture, event) { scoped.push(event.type); capture(); } };
+    reportCatAgentEvent({ type: "message_update" }, "session-a", tracer);
     reportCatAgentEvent({ type: "message_end", message: {
       role: "assistant", stopReason: "error", errorMessage: "upstream timeout",
       provider: "test-provider", model: "test-model", content: [{ type: "text", text: "not-event-data" }],
-    } }, "session-a");
-    reportCatAgentEvent({ type: "message_end", message: { role: "assistant", stopReason: "aborted" } }, "session-a");
+    } }, "session-a", tracer);
+    reportCatAgentEvent({ type: "message_end", message: { role: "assistant", stopReason: "aborted" } }, "session-a", tracer);
+    assert.deepEqual(scoped, ["message_end"]);
     reportCatAgentEvent({ type: "message_end", message: { role: "toolResult", isError: true } }, "session-a");
     reportCatAgentEvent({ type: "prompt_error", errorMessage: "failed after acceptance" }, "session-a");
     reportCatAgentEvent({ type: "extension_error", error: "extension failed" }, "session-a");
