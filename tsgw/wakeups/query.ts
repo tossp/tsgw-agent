@@ -1,7 +1,7 @@
 import { samePath } from "../../lib/paths";
 import type { WakeupHealth, WakeupQuery, WakeupQueryResult, WakeupStatus, WakeupTask } from "./types";
 
-export const WAKEUP_STATUSES: readonly WakeupStatus[] = ["pending", "dispatching", "submitted", "received", "run_settled", "run_aborted", "delivery_failed", "cancelled", "unknown", "closed"];
+export const WAKEUP_STATUSES: readonly WakeupStatus[] = ["pending", "dispatching", "submitted", "run_aborted", "delivery_failed", "cancelled", "unknown", "closed"];
 
 export function validateWakeupQuery(input: WakeupQuery): WakeupQuery {
   for (const key of ["wakeup_id", "session_id", "source_session_id", "target_session_id", "cwd", "cursor"] as const) {

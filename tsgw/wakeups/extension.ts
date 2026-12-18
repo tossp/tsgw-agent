@@ -19,8 +19,8 @@ const querySchema = Type.Object({
   wakeup_id: Type.Optional(Type.String({ minLength: 1 })), session_id: Type.Optional(Type.String({ minLength: 1 })),
   source_session_id: Type.Optional(Type.String({ minLength: 1 })), target_session_id: Type.Optional(Type.String({ minLength: 1 })),
   cwd: Type.Optional(Type.String({ minLength: 1 })), status: Type.Optional(Type.Union([
-    Type.Literal("pending"), Type.Literal("dispatching"), Type.Literal("submitted"), Type.Literal("received"),
-    Type.Literal("run_settled"), Type.Literal("run_aborted"), Type.Literal("delivery_failed"), Type.Literal("cancelled"), Type.Literal("unknown"), Type.Literal("closed"),
+    Type.Literal("pending"), Type.Literal("dispatching"), Type.Literal("submitted"),
+    Type.Literal("run_aborted"), Type.Literal("delivery_failed"), Type.Literal("cancelled"), Type.Literal("unknown"), Type.Literal("closed"),
   ])),
   armed: Type.Optional(Type.Boolean({ description: "Filter by timers actually armed in this server process; false includes tasks not scheduled here." })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), cursor: Type.Optional(Type.String({ minLength: 1 })),
@@ -28,13 +28,10 @@ const querySchema = Type.Object({
 const queryResultSchema = Type.Object({
   items: Type.Array(Type.Intersect([Type.Omit(wakeupSchema, ["message"]), Type.Object({
     message: Type.Optional(Type.String()), summary: Type.String(), armed: Type.Boolean(), status: Type.String(), updatedAt: Type.String(),
-    cwd: Type.Optional(Type.String()), runId: Type.Optional(Type.String()),
-    notificationEntryId: Type.Optional(Type.String()), branchLeafId: Type.Optional(Type.String()),
-    responseEntryIds: Type.Optional(Type.Array(Type.String())),
-    dispatchingAt: Type.Optional(Type.String()), submittedAt: Type.Optional(Type.String()), receivedAt: Type.Optional(Type.String()),
-    settledAt: Type.Optional(Type.String()), cancelledAt: Type.Optional(Type.String()), recoveredAt: Type.Optional(Type.String()),
+    cwd: Type.Optional(Type.String()), dispatchingAt: Type.Optional(Type.String()), submittedAt: Type.Optional(Type.String()),
+    cancelledAt: Type.Optional(Type.String()), recoveredAt: Type.Optional(Type.String()),
     closedAt: Type.Optional(Type.String()), closeReason: Type.Optional(Type.String()),
-    aborted: Type.Optional(Type.Boolean()), error: Type.Optional(Type.String()), unsaved: Type.Optional(Type.Boolean()),
+    error: Type.Optional(Type.String()), unsaved: Type.Optional(Type.Boolean()),
   })])),
   nextCursor: Type.Union([Type.String(), Type.Null()]),
   health: Type.Object({ state: Type.String(), isOwner: Type.Boolean(), reason: Type.Optional(Type.String()) }),
@@ -58,7 +55,7 @@ export function createWakeupExtension(runtime: WakeupRuntime): InlineExtension {
         name: "schedule_wakeup", label: "Schedule wakeup", exposure: "codemode",
         description: "Schedule a persistent one-time wakeup. Default target is this session; provide session_id for an existing ordinary session, OR cwd (optional title) to create a normal session in that project immediately. Specify after_seconds OR at with a timezone. Pending tasks survive restart; overdue pending tasks are submitted once on recovery. Uncertain dispatches are not retried. Only the handoff message transfers, not source context or permissions; subagent targets are forbidden.",
         promptSnippet: "Schedule a one-time session wakeup or handoff",
-        promptGuidelines: ["Use schedule_wakeup for deferred work; do not sleep or poll until the due time. Use query_wakeups to verify persistent status and storage health; accepted or settled does not prove task success."],
+        promptGuidelines: ["Use schedule_wakeup for deferred work; do not sleep or poll until the due time. Use query_wakeups to verify persistent status and storage health; acceptance or queueing completes delivery. Wakeups do not track execution."],
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         executionMode: "sequential",
         parameters: Type.Object({
@@ -97,7 +94,7 @@ export function createWakeupExtension(runtime: WakeupRuntime): InlineExtension {
       }));
       pi.registerTool(defineTool({
         name: "query_wakeups", label: "Query wakeup status", exposure: "codemode",
-        description: "Read the authoritative global wakeup status, observation evidence and scheduler health. Filter explicitly by session_id, source, target, cwd, status, armed or pagination; armed=true lists only timers actually armed in this process. Filter by wakeup_id for full message and evidence. received means notification observed; run_settled is not task success. Saved run_settled, cancelled and closed records are automatically removed after submission finishes. Interrupted, delivery_failed and unknown records remain for review; absence does not prove task success. Session messages and audit remain. Unknown dispatches are not retried. Read-only: never starts or leases a session.",
+        description: "Read global wakeup status and scheduler health. Filter by session, source, target, cwd, status, armed or pagination. armed=true lists timers in this process. Use wakeup_id for the full message. Acceptance or queueing ends delivery. Saved submitted, cancelled and closed records are automatically removed. Failures, legacy interruptions and unknown dispatches remain for review. No automatic retries. Read-only.",
         annotations: { readOnlyHint: true, openWorldHint: false },
         parameters: querySchema, outputSchema: queryResultSchema,
         async execute(_id, input, signal) {
@@ -128,7 +125,7 @@ export function createWakeupExtension(runtime: WakeupRuntime): InlineExtension {
       }));
       pi.registerTool(defineTool({
         name: "clear_wakeup", label: "Clear ended wakeup record", exposure: "codemode",
-        description: "Remove one saved ended or explicitly closed wakeup from the persistent status list. Allowed statuses: run_settled, run_aborted, delivery_failed, cancelled, closed. Refuses pending, delivering, received, unknown or unsaved records. Preserves sessions, messages, responses and audit history; does not stop or retry work.",
+        description: "Remove one saved ended or explicitly closed wakeup from the persistent status list. Allowed statuses: submitted, legacy run_aborted, delivery_failed, cancelled, closed. Refuses pending, delivering, unknown or unsaved records. Preserves sessions, messages, responses and audit history; does not stop or retry work.",
         annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
         executionMode: "sequential",
         parameters: Type.Object({ wakeup_id: Type.String({ minLength: 1 }) }),

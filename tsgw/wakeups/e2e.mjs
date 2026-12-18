@@ -57,10 +57,10 @@ for (const [id, kind, title] of [[mainId, null, "Wakeup fixture main"], [childId
   const file = join(sessionsDir, `${id}.jsonl`);
   writeFileSync(file, text); originals.set(file, text);
 }
-const items = ["pending", "received", "run_settled"].map((status, i) => ({
-  wakeupId: `fixture-${i}`, sourceSessionId: status === "run_settled" ? "unrelated-source" : mainId, targetSessionId: mainId, cwd: project,
+const items = ["pending", "dispatching", "submitted"].map((status, i) => ({
+  wakeupId: `fixture-${i}`, sourceSessionId: status === "submitted" ? "unrelated-source" : mainId, targetSessionId: mainId, cwd: project,
   summary: `Handoff ${status}`, scheduledAt: "2099-01-01T00:00:00.000Z", createdAt: timestamp, updatedAt: timestamp,
-  status, armed: status === "pending", ...(status === "run_settled" ? { responseEntryIds: [`${mainId}-3`] } : {}),
+  status, armed: status === "pending",
 }));
 const wakeups = { items, nextCursor: null, health: { state: "ready", isOwner: true } };
 let server, serverExited, browser, page, capture;
@@ -129,7 +129,7 @@ try {
         assert.equal(url.searchParams.has("session_id"), false, "panel queries global state");
         const index = contextItems.findIndex(item => url.pathname.endsWith(`/${item.wakeupId}`));
         if (request.method() === "DELETE") {
-          assert.equal(contextItems[index]?.status, "run_settled");
+          assert.equal(contextItems[index]?.status, "submitted");
           const [removed] = contextItems.splice(index, 1);
           return route.fulfill({ json: { wakeupId: removed.wakeupId } });
         }
@@ -162,7 +162,7 @@ try {
       await panel.waitFor({ state: "hidden" });
       contextItems.push(...items.map(item => ({ ...item })));
       await trigger.press("Space");
-      await panel.getByText("Handoff run_settled", { exact: true }).waitFor();
+      await panel.getByText("Handoff submitted", { exact: true }).waitFor();
     }
     await page.goto(`${base}/?session=${mainId}`, { waitUntil: "domcontentloaded" });
     await page.getByText(`Answer ${mainId}`, { exact: true }).waitFor();
@@ -173,7 +173,7 @@ try {
     await trigger.click();
     const panel = page.getByRole("region", { name: new RegExp(`^${wakeupTitle}`) });
     await panel.waitFor();
-    await panel.getByText("Handoff run_settled", { exact: true }).waitFor();
+    await panel.getByText("Handoff submitted", { exact: true }).waitFor();
     assert.match(await trigger.getAttribute("aria-label"), / · 3 · 2 /, "entry describes the active records");
     assert.equal(await page.locator("dialog").count(), 0);
     assert.equal(statsRequests, 0, "opening global wakeups does not request usage statistics");

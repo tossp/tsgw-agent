@@ -8,7 +8,7 @@ import { dirname } from "path";
 import { isDeepStrictEqual } from "util";
 import { AgentTracer } from "../tsgw/agent-tracing";
 import { reportCatAgentEvent } from "../tsgw/cat-monitoring";
-import { createWakeupObserver, peekWakeupRuntime } from "../tsgw/wakeups/server";
+import { peekWakeupRuntime } from "../tsgw/wakeups/server";
 import { validateAgentImages } from "./image-attachments";
 import { EXTENSION_REPORTED_CODE } from "./agent-client";
 import { cwdMissingError } from "./missing-cwd";
@@ -720,9 +720,7 @@ export class AgentSessionWrapper {
 
   start(): void {
     this.startedAt = Date.now();
-    const observer = createWakeupObserver(this.sessionId, this.inner.sessionManager, value => peekWakeupRuntime()?.observe(value));
-    const unsubscribe = this.inner.subscribe((event) => {
-      observer.onEvent(event);
+    this.unsubscribe = this.inner.subscribe((event) => {
       this.agentTracer.onEvent(event);
       this.lastEventType = typeof event.type === "string" ? event.type : null;
       this.lastEventAt = Date.now();
@@ -762,10 +760,6 @@ export class AgentSessionWrapper {
       if (event.type === "agent_settled") this.notifyAgentRunCompleteIfIdle();
       this.checkExtensionShutdown();
     });
-    this.unsubscribe = () => {
-      observer.dispose();
-      unsubscribe();
-    };
     this.resetIdleTimer();
   }
 

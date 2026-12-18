@@ -6,14 +6,13 @@ import { WakeupStore } from "./store";
 import { acquireWakeupOwnership } from "./ownership";
 import { projectWakeups, validateWakeupQuery } from "./query";
 import { canAutoClearWakeup, canClearWakeup } from "./cleanup";
-import type { WakeupHealth, WakeupObservation, WakeupQuery, WakeupResult, WakeupTask } from "./types";
+import type { WakeupHealth, WakeupQuery, WakeupResult, WakeupTask } from "./types";
 
 export interface WakeupSessionStore {
   assertTarget(sessionId: string): Promise<void | { cwd: string }>;
   append(record: WakeupRecord, assertCanAppend: () => void): Promise<void>;
   read(sessionId: string): Promise<Parameters<typeof wakeupHistory>[0]>;
   create?(cwd: string, title?: string): Promise<{ sessionId: string; cwd: string }>;
-  receipt?(task: WakeupTask): Promise<{ receivedAt: string; notificationEntryId?: string; branchLeafId?: string } | null>;
 }
 export interface ScheduleWakeupInput {
   session_id?: string;
@@ -142,7 +141,6 @@ export class WakeupRuntime {
     this.assertWritable();
     const task = this.unsaved.get(wakeupId) ?? this.tasks.get(wakeupId);
     if (!task) throw new WakeupOperationError("Wakeup not found", { code: "wakeup_not_found" });
-    // Delivery may still save submittedAt after a settled observation has arrived.
     if (!canClearWakeup(task) || this.submissions.has(wakeupId)) {
       throw new WakeupOperationError("Wakeup is not ready to be cleared", { code: "wakeup_not_clearable" });
     }
@@ -170,49 +168,8 @@ export class WakeupRuntime {
     return projectWakeups([...merged.values()], input, this.health, new Set(this.list().map(task => task.wakeupId)));
   }
 
-  observe(value: WakeupObservation): void {
-    const task = this.unsaved.get(value.wakeupId) ?? this.tasks.get(value.wakeupId);
-    if (!task || task.status === "cancelled" || task.status === "delivery_failed" || task.status === "closed") return;
-    if (value.type === "settled" && task.runId && task.runId !== value.runId) return;
-    if (value.type === "uncertain" && task.settledAt) return;
-    const next: WakeupTask = { ...task, updatedAt: new Date().toISOString() };
-    if (value.notificationEntryId) next.notificationEntryId = value.notificationEntryId;
-    if (value.branchLeafId) next.branchLeafId = value.branchLeafId;
-    if (value.responseEntryIds) next.responseEntryIds = value.responseEntryIds;
-    if (value.type === "received") {
-      next.receivedAt ??= value.at;
-      if (value.runId) next.runId = value.runId;
-      next.status = next.settledAt ? (next.aborted ? "run_aborted" : "run_settled") : "received";
-      delete next.error;
-    } else if (value.type === "settled") {
-      next.settledAt = value.at;
-      next.aborted = value.aborted === true;
-      next.status = next.aborted ? "run_aborted" : "run_settled";
-      if (value.responseEntryIds) next.responseEntryIds = value.responseEntryIds;
-    } else {
-      next.status = "unknown";
-      next.error = value.reason ?? "Observation interrupted; delivery will not be repeated";
-    }
-    if (this.health.state !== "ready" || !this.isOwner()) {
-      this.unsaved.set(next.wakeupId, { ...next, unsaved: true });
-      return;
-    }
-    try {
-      this.save(next);
-      void this.audit(next, value.type === "received" ? "received" : value.type === "settled" ? next.status as WakeupEvent : "unknown");
-      this.clearEnded(next.wakeupId);
-    } catch {
-      this.unsaved.set(next.wakeupId, { ...next, unsaved: true });
-    }
-  }
-
   stopSession(sessionId: string): void {
     for (const submission of this.submissions.values()) if (submission.target === sessionId) submission.controller.abort(new Error("Wakeup preparation stopped"));
-    for (const task of this.tasks.values()) {
-      if (task.targetSessionId === sessionId && (task.submittedAt || task.receivedAt) && !task.settledAt) {
-        this.observe({ type: "uncertain", wakeupId: task.wakeupId, at: new Date().toISOString(), reason: "Stop or Recall occurred; individual queued notifications cannot be confirmed as withdrawn" });
-      }
-    }
   }
 
   dispose(): void {
@@ -235,10 +192,8 @@ export class WakeupRuntime {
         if (task.status === "pending") {
           if (Date.parse(task.scheduledAt) <= Date.now()) this.tasks.set(task.wakeupId, { ...task, recoveredAt: new Date().toISOString() });
           this.scheduler.add(task);
-        } else if (!task.settledAt && !["cancelled", "delivery_failed", "closed"].includes(task.status)) {
-          const receipt = await this.sessions.receipt?.(task).catch(() => null);
-          this.assertWritable();
-          this.save({ ...task, ...(receipt ?? {}), status: "unknown", updatedAt: new Date().toISOString(), error: "Server restarted after dispatch began; not automatically resubmitted" });
+        } else if (task.status === "dispatching") {
+          this.save({ ...task, status: "unknown", updatedAt: new Date().toISOString(), error: "Server restarted after dispatch began; not automatically resubmitted" });
         }
       }
     } catch (error) {
@@ -278,31 +233,29 @@ export class WakeupRuntime {
     const task = this.tasks.get(wakeup.wakeupId);
     if (this.health.state !== "ready" || task?.status !== "pending") return;
     const at = new Date().toISOString();
-    this.save({ ...task, status: "dispatching", dispatchingAt: at, updatedAt: at });
+    const dispatching: WakeupTask = { ...task, status: "dispatching", dispatchingAt: at, updatedAt: at };
+    this.save(dispatching);
     const controller = new AbortController();
     this.submissions.set(wakeup.wakeupId, { target: wakeup.targetSessionId, controller });
-    let accepted = false;
+    let result: WakeupTask;
     try {
       await deliver(wakeup, { signal: controller.signal, assertCanSubmit: () => { controller.signal.throwIfAborted(); this.assertWritable(); } });
-      accepted = true;
-      const current = this.unsaved.get(wakeup.wakeupId) ?? this.tasks.get(wakeup.wakeupId)!;
       const submittedAt = new Date().toISOString();
-      const next: WakeupTask = { ...current, submittedAt, updatedAt: submittedAt, status: current.status === "dispatching" ? "submitted" : current.status };
-      try { this.save(next); }
-      catch { this.unsaved.set(next.wakeupId, { ...next, unsaved: true }); }
-      await this.audit(wakeup, "submitted");
+      result = { ...dispatching, status: "submitted", submittedAt, updatedAt: submittedAt };
     } catch (error) {
-      if (accepted) return;
-      const current = this.unsaved.get(wakeup.wakeupId) ?? this.tasks.get(wakeup.wakeupId)!;
-      if (current.receivedAt) return;
-      const next: WakeupTask = { ...current, status: "delivery_failed", updatedAt: new Date().toISOString(), error: errorText(error) };
-      if (this.health.state === "ready" && this.isOwner()) {
-        try { this.save(next); await this.audit(wakeup, "failed", { error: next.error }); }
-        catch { this.unsaved.set(next.wakeupId, { ...next, status: "unknown", unsaved: true }); }
-      } else this.unsaved.set(next.wakeupId, { ...next, status: "unknown", unsaved: true });
+      result = { ...dispatching, status: "delivery_failed", updatedAt: new Date().toISOString(), error: errorText(error) };
     } finally {
       this.submissions.delete(wakeup.wakeupId);
-      this.clearEnded(wakeup.wakeupId);
+    }
+    try { this.save(result); }
+    catch {
+      this.unsaved.set(result.wakeupId, { ...result, status: result.status === "submitted" ? "submitted" : "unknown", unsaved: true });
+    }
+    if (result.status === "submitted") {
+      this.clearEnded(result.wakeupId);
+      await this.audit(wakeup, "submitted");
+    } else if (!this.unsaved.has(result.wakeupId)) {
+      await this.audit(wakeup, "failed", { error: result.error });
     }
   }
 

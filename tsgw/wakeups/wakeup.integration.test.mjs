@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -58,9 +58,9 @@ async function withFixture(check) {
       return open(targets.get(id), manager);
     },
   };
-  const restart = () => {
+  const restart = (options) => {
     runtime?.dispose();
-    runtime = createWakeupHost(access);
+    runtime = createWakeupHost(access, options);
     runtimes.add(runtime);
     return runtime;
   };
@@ -150,9 +150,7 @@ test("all wakeup tools default to codemode, refuse direct calls and retain struc
       const rejected = await ctx.executeTool("close_wakeup", { wakeup_id: timer.wakeupId, reason: "already cancelled" });
       assert.equal(rejected.isError, true);
       assert.equal(rejected.result.structuredContent.code, "wakeup_not_found");
-      const uncertain = await runtime.schedule(ctx.sessionManager.getSessionId(), { after_seconds: 0.001, message: "investigate before closing" });
-      await eventually(async () => (await runtime.query({ wakeup_id: uncertain.wakeupId })).items[0]?.status === "submitted");
-      runtime.observe({ type: "uncertain", wakeupId: uncertain.wakeupId, at: new Date().toISOString(), reason: "fixture lost observation" });
+      const uncertain = { wakeupId: "interrupted" };
       const closed = await run("close_wakeup", { wakeup_id: uncertain.wakeupId, reason: "Verified target; no further work needed" });
       assert.equal(closed.status, "closed");
       assert.equal(closed.closeReason, "Verified target; no further work needed");
@@ -163,7 +161,15 @@ test("all wakeup tools default to codemode, refuse direct calls and retain struc
     },
   });
   await withFixture(async (f) => {
-    runtime = f.runtime;
+    const target = await f.create({ live: false });
+    const stateFile = join(f.dir, "state.json");
+    const at = new Date().toISOString();
+    await writeFile(stateFile, JSON.stringify({ version: 1, tasks: [{
+      wakeupId: "interrupted", sourceSessionId: target.id, targetSessionId: target.id,
+      message: "investigate before closing", createdAt: at, scheduledAt: at, updatedAt: at, status: "dispatching",
+    }] }));
+    runtime = f.restart({ stateFile });
+    await runtime.ready();
     const source = await f.create({ extensions: [script] });
     const session = source.wrapper.inner;
     for (const name of WAKEUP_TOOL_NAMES) {
@@ -232,8 +238,8 @@ test("all wakeup tools default to codemode, refuse direct calls and retain struc
     assert.ok(declarations.includes("do not sleep or poll"), "schedule guidance must reach codemode");
     assert.deepEqual(rows, removed.map(name => ({ name, listed: false, found: false, described: false, rejected: true })));
     assert.deepEqual(f.runtime.list(), []);
-    // The delayed follow-up was accepted while the script ran, then consumed after it returned.
-    assert.equal(notifications(source.manager).length, 1);
+    assert.equal(notifications(source.manager).length, 0);
+    assert.equal((await runtime.history(target.id))[0].status, "closed");
   });
 });
 

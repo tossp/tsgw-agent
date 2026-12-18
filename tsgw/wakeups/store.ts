@@ -4,8 +4,7 @@ import { writePrivateFileAtomicSync } from "../../lib/atomic-file";
 import type { WakeupStatus, WakeupTask } from "./types";
 
 const statuses = new Set<WakeupStatus>([
-  "pending", "dispatching", "submitted", "received", "run_settled",
-  "run_aborted", "delivery_failed", "cancelled", "unknown", "closed",
+  "pending", "dispatching", "submitted", "run_aborted", "delivery_failed", "cancelled", "unknown", "closed",
 ]);
 const requiredStrings = ["wakeupId", "sourceSessionId", "targetSessionId", "message"] as const;
 const requiredDates = ["createdAt", "scheduledAt", "updatedAt"] as const;
@@ -30,8 +29,10 @@ function validateTasks(value: unknown): asserts value is WakeupTask[] {
   if (!Array.isArray(value)) throw new Error("Invalid wakeup tasks: expected an array");
   const ids = new Set<string>();
   for (const task of value) {
-    if (!record(task)
-      || Object.keys(task).some((key) => !keys.has(key))
+    if (!record(task)) throw new Error("Invalid wakeup task shape");
+    // Both legacy states prove that the SDK accepted the notification.
+    if (task.status === "received" || task.status === "run_settled") task.status = "submitted";
+    if (Object.keys(task).some((key) => !keys.has(key))
       || requiredStrings.some((key) => typeof task[key] !== "string" || !task[key])
       || requiredDates.some((key) => !validDate(task[key]))
       || optionalStrings.some((key) => key in task && typeof task[key] !== "string")

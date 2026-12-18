@@ -203,8 +203,7 @@ test("ordinary model can target live and reclaimed sides; strict reopen preserve
     assert.equal(f.pushes.some((push) => push.tag === `pi-session-complete:${target.sessionId}`), false,
       "settled side turns, including wakeups after reopen, must not notify completion");
     const history = await f.runtime.history(target.sessionId);
-    assert.deepEqual(history.map(item => item.status), ["run_settled", "run_settled"]);
-    assert.ok(history.every(item => item.events.some(event => event.event === "submitted") && item.events.some(event => event.event === "received")));
+    assert.deepEqual(history.map(item => item.events.map(event => event.event)), [["created", "submitted"], ["created", "submitted"]]);
   });
 });
 

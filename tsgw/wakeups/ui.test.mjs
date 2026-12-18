@@ -35,30 +35,28 @@ test("the closed entry is available before any wakeup data loads", () => {
 });
 
 test("counts describe observable activity and unknown outcomes without inventing task success", () => {
-  const statuses = ["pending", "dispatching", "submitted", "received", "run_settled", "run_aborted", "delivery_failed", "cancelled", "unknown", "closed"];
-  assert.deepEqual(wakeupCounts(statuses.map((status, i) => task(String(i), { status }))), { active: 4, unknown: 1 });
+  const statuses = ["pending", "dispatching", "submitted", "run_aborted", "delivery_failed", "cancelled", "unknown", "closed"];
+  assert.deepEqual(wakeupCounts(statuses.map((status, i) => task(String(i), { status }))), { active: 2, unknown: 1 });
   for (const locale of ["en", "zh-CN", "zh-TW"]) {
     const labels = statuses.map(status => wakeupStatusText(locale, status));
     assert.equal(new Set(labels).size, statuses.length);
     assert.ok(labels.every(Boolean));
-    assert.notEqual(wakeupStatusText(locale, "received"), wakeupStatusText(locale, "submitted"));
-    assert.notEqual(wakeupStatusText(locale, "received"), wakeupStatusText(locale, "run_settled"));
     assert.ok(wakeupText(locale, "semantics"));
   }
 });
 
 test("refresh drops deleted rows while paging appends older records without reordering", () => {
   const before = [task("a"), task("b"), task("older")];
-  const incoming = [task("new"), task("b", { status: "received" }), task("a", { status: "run_settled" })];
+  const incoming = [task("new"), task("b", { status: "dispatching" }), task("a", { status: "submitted" })];
   const merged = mergeWakeupRows(before, incoming);
   assert.deepEqual(merged.map(item => item.wakeupId), ["a", "b", "new"]);
   assert.deepEqual(mergeWakeupRows(before, incoming, true).map(item => item.wakeupId), ["a", "b", "older", "new"]);
   assert.deepEqual(mergeWakeupRows(before, []), []);
-  assert.equal(merged[0].status, "run_settled");
-  assert.equal(merged[1].status, "received");
+  assert.equal(merged[0].status, "submitted");
+  assert.equal(merged[1].status, "dispatching");
   assert.deepEqual(mergeWakeupRows(merged, incoming), merged);
   assert.equal(before[0].status, "pending");
-  assert.deepEqual(mergeWakeupRows([], [task("overlap"), task("overlap", { status: "received" })]), [task("overlap", { status: "received" })]);
+  assert.deepEqual(mergeWakeupRows([], [task("overlap"), task("overlap", { status: "dispatching" })]), [task("overlap", { status: "dispatching" })]);
 });
 
 for (const locale of ["en", "zh-CN", "zh-TW"]) test(`real React row renders safe summary, project, time, links and unsaved/armed facts (${locale})`, () => {
@@ -78,12 +76,12 @@ for (const locale of ["en", "zh-CN", "zh-TW"]) test(`real React row renders safe
 });
 
 test("only saved terminal rows offer cleanup, and unavailable ownership disables it", () => {
-  for (const status of ["pending", "dispatching", "submitted", "received", "unknown", "run_settled", "run_aborted", "delivery_failed", "cancelled", "closed"]) {
+  for (const status of ["pending", "dispatching", "submitted", "unknown", "run_aborted", "delivery_failed", "cancelled", "closed"]) {
     const html = renderToStaticMarkup(React.createElement(WakeupRow, { locale: "en", item: task(status, { status }), onClear() {}, clearDisabled: true }));
-    const eligible = ["run_settled", "run_aborted", "delivery_failed", "cancelled", "closed"].includes(status);
+    const eligible = ["submitted", "run_aborted", "delivery_failed", "cancelled", "closed"].includes(status);
     assert.equal(html.includes('disabled=""'), eligible);
   }
-  const unsaved = renderToStaticMarkup(React.createElement(WakeupRow, { locale: "en", item: task("unsaved", { status: "run_settled", unsaved: true }), onClear() {} }));
+  const unsaved = renderToStaticMarkup(React.createElement(WakeupRow, { locale: "en", item: task("unsaved", { status: "submitted", unsaved: true }), onClear() {} }));
   assert.ok(!unsaved.includes("<button"));
 });
 
@@ -215,8 +213,8 @@ test("isolated browser exercises the production component with no real sessions"
       } finally { await page.close(); }
     });
     await t.test("global cleanup persists through refresh, ignores stale reads and retains unconfirmed records", async () => {
-      const done = task("done", { status: "run_settled", sourceSessionId: "unrelated-source", targetSessionId: "unrelated-target" });
-      const initial = [task("active"), done, task("unknown", { status: "unknown" }), task("failed", { status: "delivery_failed" }), task("cancelled", { status: "cancelled" }), task("aborted", { status: "run_aborted" }), task("unsaved", { status: "run_settled", unsaved: true })];
+      const done = task("done", { status: "submitted", sourceSessionId: "unrelated-source", targetSessionId: "unrelated-target" });
+      const initial = [task("active"), done, task("unknown", { status: "unknown" }), task("failed", { status: "delivery_failed" }), task("cancelled", { status: "cancelled" }), task("aborted", { status: "run_aborted" }), task("unsaved", { status: "submitted", unsaved: true })];
       const page = await fixture(browser, bundle, css, { first: result(initial) });
       try {
         await page.locator(".trigger").click();
@@ -253,7 +251,7 @@ test("isolated browser exercises the production component with no real sessions"
       } finally { await page.close(); }
     });
     await t.test("host panels are mutually exclusive and the quantity/status remain visible when collapsed", async () => {
-      const page = await fixture(browser, bundle, css, { first: result([task("unknown", { status: "unknown" }), task("done", { status: "run_settled" })], { nextCursor: "older" }) });
+      const page = await fixture(browser, bundle, css, { first: result([task("unknown", { status: "unknown" }), task("done", { status: "submitted" })], { nextCursor: "older" }) });
       try {
         const trigger = page.locator(".trigger");
         await trigger.click();
@@ -363,7 +361,7 @@ test("isolated browser exercises the production component with no real sessions"
         assert.ok(await page.evaluate(() => window.wakeupFixture.requests.some(r => new URLSearchParams(r.query).get("cursor") === "page & 2")));
         await page.locator(".body").evaluate(node => { node.scrollTop = 350; });
         const scroll = await page.locator(".body").evaluate(node => node.scrollTop);
-        await page.evaluate(() => { window.wakeupFixture.first.items.reverse(); window.wakeupFixture.first.items[0].status = "received"; });
+        await page.evaluate(() => { window.wakeupFixture.first.items.reverse(); window.wakeupFixture.first.items[0].status = "dispatching"; });
         const before = await requestCount(page);
         await page.clock.runFor(2500);
         await page.waitForFunction(count => window.wakeupFixture.requests.length >= count + 2, before);
@@ -405,7 +403,7 @@ test("isolated browser exercises the production component with no real sessions"
     await t.test("expanded evidence follows list refresh and rows link only to their sessions", async () => {
       const locale = "zh-CN";
       const page = await fixture(browser, bundle, css, { locale, first: result([
-        task("facts"), task("self", { sourceSessionId: "target/中文", responseEntryIds: ["self-response"] }),
+        task("facts"), task("self", { sourceSessionId: "target/中文" }),
       ]) });
       try {
         await page.evaluate(detail => {
@@ -420,14 +418,12 @@ test("isolated browser exercises the production component with no real sessions"
         await crossSession.locator("summary").click();
         await crossSession.getByText("Immutable handoff", { exact: true }).waitFor();
         const detail = crossSession.locator(".detail");
-        assert.equal(await detail.getByText(wakeupText(locale, "received"), { exact: true }).count(), 0);
+        assert.equal(await detail.getByText(wakeupText(locale, "submittedAt"), { exact: true }).count(), 0);
         await page.evaluate(() => Object.assign(window.wakeupFixture.first.items[0], {
-          status: "run_settled", receivedAt: "2026-11-16T03:00:00Z", settledAt: "2026-11-16T03:01:00Z",
-          updatedAt: "2026-11-16T03:01:00Z", responseEntryIds: ["response-1", "response-2"],
+          status: "submitted", submittedAt: "2026-11-16T03:00:00Z", updatedAt: "2026-11-16T03:01:00Z",
         }));
         await page.clock.runFor(2500);
-        await detail.getByText(wakeupText(locale, "received"), { exact: true }).waitFor();
-        await detail.getByText(wakeupText(locale, "settled"), { exact: true }).waitFor();
+        await detail.getByText(wakeupText(locale, "submittedAt"), { exact: true }).waitFor();
         assert.equal(await page.evaluate(() => window.wakeupFixture.requests.filter(request => request.path.endsWith("/facts")).length), 1);
         assert.equal(await crossSession.getByRole("link").count(), 2);
         assert.equal(await crossSession.getByRole("link", { name: wakeupText(locale, "source"), exact: true }).getAttribute("href"), "?session=source%20%26%20%3F");

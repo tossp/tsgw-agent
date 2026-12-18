@@ -35,7 +35,6 @@ function fixture(t, options = {}) {
     },
     async read() { return []; },
     ...(options.create ? { create: options.create } : {}),
-    ...(options.receipt ? { receipt: options.receipt } : {}),
   };
   const restart = () => {
     runtimes.at(-1)?.dispose();
@@ -77,11 +76,12 @@ test("pending state survives restart and an overdue task is submitted only once"
   await f.tick(0);
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0].wakeupId, task.wakeupId);
-  assert.equal(f.state().tasks[0].status, "submitted");
+  assert.deepEqual(f.state().tasks, []);
+  assert.deepEqual(f.audit.map(item => item.event), ["created", "submitted"]);
   await f.restart().ready();
   await f.tick(120_000);
   assert.equal(f.calls.length, 1);
-  assert.equal((await f.runtime.query({ wakeup_id: task.wakeupId })).items[0].status, "unknown");
+  assert.deepEqual((await f.runtime.query({ wakeup_id: task.wakeupId })).items, []);
 });
 
 test("cancel is durable and cancelled state never restores a timer", async t => {
@@ -200,63 +200,17 @@ test("audit failures do not undo a durable schedule or cancellation", async t =>
   assert.equal((await f.runtime.query()).health.state, "ready");
 });
 
-test("settled before send resolves is cleaned only after submission saves, with audit retained", async t => {
-  const f = fixture(t, { deliver: async (task, _context, runtime) => {
-    const at = new Date().toISOString();
-    runtime.observe({ wakeupId: task.wakeupId, type: "received", at, runId: "run", notificationEntryId: "notice" });
-    runtime.observe({ wakeupId: task.wakeupId, type: "settled", at, runId: "run", aborted: false, responseEntryIds: ["response"] });
-  } });
-  f.restart();
-  const task = await f.schedule();
-  await f.tick(60_000);
-  assert.deepEqual((await f.runtime.query({ wakeup_id: task.wakeupId })).items, []);
-  assert.deepEqual(f.state().tasks, []);
-  const settled = f.audit.find(item => item.event === "run_settled");
-  assert.ok(settled.receivedAt && settled.settledAt);
-  assert.deepEqual(settled.responseEntryIds, ["response"]);
-  assert.ok(f.audit.find(item => item.event === "submitted"));
-  await f.restart().ready();
-  assert.deepEqual((await f.runtime.query({ wakeup_id: task.wakeupId })).items, []);
-});
-
-for (const failBeforeReceipt of [true, false]) test(`late acceptance preserves unsaved settled evidence (receipt saved: ${!failBeforeReceipt})`, async t => {
-  const f = fixture(t, { deliver: async (task, _context, runtime) => {
-    const at = new Date().toISOString();
-    if (failBeforeReceipt) f.failWrites();
-    runtime.observe({ wakeupId: task.wakeupId, type: "received", at, runId: "run", notificationEntryId: "notice" });
-    f.failWrites();
-    runtime.observe({ wakeupId: task.wakeupId, type: "settled", at, runId: "run", aborted: false, responseEntryIds: ["response"] });
-  } });
-  f.restart();
-  const task = await f.schedule();
-  await f.tick(60_000);
-  const result = await f.runtime.query({ wakeup_id: task.wakeupId });
-  assert.equal(result.health.state, "storage_error");
-  assert.equal(result.items[0].status, "run_settled");
-  assert.equal(result.items[0].unsaved, true);
-  assert.ok(result.items[0].receivedAt && result.items[0].settledAt && result.items[0].submittedAt);
-  assert.deepEqual(result.items[0].responseEntryIds, ["response"]);
-  assert.equal(f.state().tasks[0].status, failBeforeReceipt ? "dispatching" : "received");
-});
-
-test("Stop records uncertainty without claiming an individual queue removal", async t => {
+test("accepted deliveries leave no active work or later Stop audit, even in a burst", async t => {
   const f = fixture(t);
   f.restart();
-  const task = await f.schedule();
+  for (let i = 0; i < 84; i++) await f.schedule();
   await f.tick(60_000);
   f.runtime.stopSession("source");
-  let item = (await f.runtime.query({ wakeup_id: task.wakeupId })).items[0];
-  assert.equal(item.status, "unknown");
-  assert.equal(item.receivedAt, undefined);
-  const at = new Date().toISOString();
-  f.runtime.observe({ wakeupId: task.wakeupId, type: "received", at, runId: "run" });
-  f.runtime.observe({ wakeupId: task.wakeupId, type: "settled", at, runId: "run", aborted: true });
-  item = (await f.runtime.query({ wakeup_id: task.wakeupId })).items[0];
-  assert.equal(item.status, "run_aborted");
-  assert.equal(item.aborted, true);
-  const aborted = f.audit.at(-1);
-  assert.equal(aborted.event, "run_aborted");
-  assert.equal(aborted.aborted, true);
+  assert.equal(f.calls.length, 84);
+  assert.deepEqual(f.state().tasks, []);
+  assert.deepEqual((await f.runtime.query()).items, []);
+  assert.equal(f.audit.length, 168);
+  assert.equal(f.audit.filter(item => item.event === "submitted").length, 84);
 });
 
 test("ownership loss after preparation blocks the unsent host operation", async t => {
@@ -320,32 +274,31 @@ test("queries remain available while scheduler initialization waits for ownershi
   await starting.ready();
 });
 
-test("closing investigated uncertainty automatically clears the record and preserves audit across restart", async t => {
-  const f = fixture(t);
+async function interruptedDispatch(f) {
   f.restart();
   const task = await f.schedule();
-  await f.tick(60_000);
+  f.stateStore.save([{ ...f.state().tasks[0], status: "dispatching" }]);
+  await f.restart().ready();
+  return task;
+}
+
+test("closing investigated uncertainty automatically clears the record and preserves audit across restart", async t => {
+  const f = fixture(t);
+  const task = await interruptedDispatch(f);
   const at = new Date().toISOString();
-  f.runtime.observe({ type: "received", wakeupId: task.wakeupId, at, notificationEntryId: "notice", responseEntryIds: ["response"] });
-  f.runtime.observe({ type: "uncertain", wakeupId: task.wakeupId, at, reason: "observation interrupted" });
   const reason = "Checked target response; remaining work handled separately";
   const closed = await f.runtime.close(task.wakeupId, `  ${reason}  `);
   assert.deepEqual(closed, { wakeupId: task.wakeupId, status: "closed", closedAt: at, closeReason: reason });
-  for (const type of ["received", "settled", "uncertain"]) f.runtime.observe({ type, wakeupId: task.wakeupId, at });
   f.runtime.stopSession(task.targetSessionId);
   assert.deepEqual((await f.runtime.query({ wakeup_id: task.wakeupId, status: "closed" })).items, []);
   const item = f.audit.at(-1);
-  assert.equal(item.error, "observation interrupted");
-  assert.equal(item.receivedAt, at);
-  assert.equal(item.notificationEntryId, "notice");
-  assert.deepEqual(item.responseEntryIds, ["response"]);
-  assert.equal(item.settledAt, undefined, "closure must not invent run completion");
+  assert.match(item.error, /restarted after dispatch/);
   assert.equal(item.event, "closed");
   assert.equal(item.closeReason, reason);
   await f.restart().ready();
   await f.tick(60_000);
   assert.deepEqual((await f.runtime.query({ wakeup_id: task.wakeupId })).items, []);
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, 0);
   assert.deepEqual(f.runtime.list(), []);
   assert.equal(f.audit.at(-1), item);
 });
@@ -360,18 +313,12 @@ test("close rejects missing IDs, blank reasons and non-unknown states without mo
   await assert.rejects(f.runtime.close(task.wakeupId, "checked"), error => error.details.code === "wakeup_not_closable");
   assert.equal(readFileSync(f.stateFile, "utf8"), before);
   await f.tick(60_000);
-  await assert.rejects(f.runtime.close(task.wakeupId, "checked"), error => error.details.code === "wakeup_not_closable");
-  f.runtime.observe({ type: "uncertain", wakeupId: task.wakeupId, at: new Date().toISOString() });
-  await f.runtime.close(task.wakeupId, "checked");
-  await assert.rejects(f.runtime.close(task.wakeupId, "overwrite"), error => error.details.code === "wakeup_not_found");
+  await assert.rejects(f.runtime.close(task.wakeupId, "checked"), error => error.details.code === "wakeup_not_found");
 });
 
 test("failed close persistence retains unknown state and pauses scheduling", async t => {
   const f = fixture(t);
-  f.restart();
-  const task = await f.schedule();
-  await f.tick(60_000);
-  f.runtime.observe({ type: "uncertain", wakeupId: task.wakeupId, at: new Date().toISOString() });
+  const task = await interruptedDispatch(f);
   const before = readFileSync(f.stateFile, "utf8");
   f.failWrites();
   await assert.rejects(f.runtime.close(task.wakeupId, "checked"), /injected state write failure/);
@@ -384,10 +331,7 @@ test("failed close persistence retains unknown state and pauses scheduling", asy
 
 test("close retains its durable result when the audit mirror fails", async t => {
   const f = fixture(t, { failAudit: true });
-  f.restart();
-  const task = await f.schedule();
-  await f.tick(60_000);
-  f.runtime.observe({ type: "uncertain", wakeupId: task.wakeupId, at: new Date().toISOString() });
+  const task = await interruptedDispatch(f);
   const result = await f.runtime.close(task.wakeupId, "verified despite unavailable audit");
   assert.equal(result.status, "closed");
   assert.equal(result.diagnostics[0].code, "wakeup_audit_not_saved");

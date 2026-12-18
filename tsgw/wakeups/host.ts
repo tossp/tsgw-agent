@@ -3,13 +3,12 @@ import { join } from "node:path";
 import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionWrapper } from "../../lib/rpc-manager";
 import type { SessionOwnerAccess } from "./session-owner";
-import { invalidateSessionListCache, invalidateSessionManagerCache, resolveSessionPath } from "../../lib/session-reader";
+import { invalidateSessionListCache, invalidateSessionManagerCache, readSessionHeader, resolveSessionPath } from "../../lib/session-reader";
 import { SUBAGENT_META_TYPE } from "../../lib/subagents";
 import { withNotificationAdmission, type NotificationWrapper } from "../session-management";
 import { WAKEUP_META_TYPE, WAKEUP_NOTIFICATION_TYPE, readWakeupSessionFile } from "./history";
 import { WakeupRuntime, type WakeupRuntimeOptions, type WakeupSessionStore } from "./runtime";
 import { createWakeupSession } from "./new-session";
-import { readWakeupReceipt } from "./reconcile";
 import type { Wakeup } from "./scheduler";
 
 export type WakeupWrapper = NotificationWrapper & Pick<AgentSessionWrapper, "inner" | "cwd" | "sessionFile">;
@@ -30,12 +29,17 @@ function assertOrdinary(entries: readonly { type: string; customType?: string }[
 
 export function createWakeupHost(access: WakeupHostAccess, options: WakeupRuntimeOptions = {}): WakeupRuntime {
   const resolvePath = access.resolvePath ?? resolveSessionPath;
-  const read = async (sessionId: string) => {
+  const read = async (sessionId: string, history = false) => {
     const file = await resolvePath(sessionId);
     if (!file) throw new Error(`Session not found or not saved: ${sessionId}`);
-    const snapshot = await readWakeupSessionFile(file);
-    if (snapshot.header.id !== sessionId) throw new Error(`Session ID does not match file: ${sessionId}`);
-    return { file, ...snapshot };
+    // Live targets already have their metadata in memory. Audit history always comes from disk.
+    const wrapper = history ? undefined : access.getSession(sessionId);
+    const snapshot = wrapper?.isAlive() && wrapper.sessionFile === file
+      ? { header: readSessionHeader(file), entries: wrapper.inner.sessionManager.getEntries() }
+      : await readWakeupSessionFile(file);
+    if (snapshot.header?.id !== sessionId) throw new Error(`Session ID does not match file: ${sessionId}`);
+    if (typeof snapshot.header.cwd !== "string" || !snapshot.header.cwd.trim()) throw new Error(`Invalid session header in ${file}`);
+    return { file, header: snapshot.header, entries: snapshot.entries };
   };
   const store: WakeupSessionStore = {
     async assertTarget(sessionId) {
@@ -44,11 +48,7 @@ export function createWakeupHost(access: WakeupHostAccess, options: WakeupRuntim
       return { cwd: header.cwd };
     },
     async create(cwd, title) { return createWakeupSession(cwd, title); },
-    async receipt(task) {
-      const file = await resolvePath(task.targetSessionId);
-      return file ? readWakeupReceipt(file, task.wakeupId, task.targetSessionId) : null;
-    },
-    async read(sessionId) { return (await read(sessionId)).entries; },
+    async read(sessionId) { return (await read(sessionId, true)).entries; },
     async append(record, assertCanAppend) {
       const file = await resolvePath(record.targetSessionId);
       await access.withSessionOwner(record.targetSessionId, (wrapper) => {
@@ -94,8 +94,7 @@ export function createWakeupHost(access: WakeupHostAccess, options: WakeupRuntim
 
 /**
  * Idle sendCustomMessage waits for the entire model run; busy sends resolve on queueing.
- * Observe the starting message as admission, so neither case claims task completion or
- * holds a pending timer for the model's whole run. Later run failures belong to that run.
+ * The matching message_start confirms idle acceptance. Later run failures belong to the session.
  */
 async function submitWakeup(wrapper: WakeupWrapper, wakeup: Wakeup): Promise<void> {
   await new Promise<void>((resolve, reject) => {

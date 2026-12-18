@@ -16,7 +16,7 @@ const { clearWakeupRecord } = await jiti.import("./server-query.ts");
 const { DELETE: remove, GET: detail } = await jiti.import("../../app/api/tsgw/wakeups/[wakeupId]/route.ts");
 const runtimeKey = Symbol.for("pi-web.wakeupRuntime");
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const terminalStatuses = ["run_settled", "run_aborted", "delivery_failed", "cancelled", "closed"];
+const terminalStatuses = ["submitted", "run_aborted", "delivery_failed", "cancelled", "closed"];
 const task = (wakeupId, status = "cancelled") => ({
   wakeupId, sourceSessionId: "source", targetSessionId: "target", message: "handoff",
   createdAt: "2026-11-15T00:00:00.000Z", updatedAt: "2026-11-15T00:00:00.000Z",
@@ -35,7 +35,7 @@ function fixture(t, tasks = [], options = {}) {
   const runtimes = [], sessionCalls = [];
   let failWrite = false, lost;
   const store = new WakeupStore(stateFile, { write(file, contents) {
-    if (failWrite) throw new Error("injected cleanup write failure");
+    if (failWrite || options.failCleanup && !JSON.parse(contents).tasks.length) throw new Error("injected cleanup write failure");
     writePrivateFileAtomicSync(file, contents);
   } });
   // Every session operation is forbidden unless a delivery test explicitly needs it.
@@ -80,22 +80,21 @@ async function expectStatus(id, status) {
 }
 
 test("clearability permits only saved conclusive terminal states", () => {
-  for (const status of [...terminalStatuses, "pending", "dispatching", "submitted", "received", "unknown"]) {
+  for (const status of [...terminalStatuses, "pending", "dispatching", "unknown"]) {
     assert.equal(canClearWakeup({ status }), terminalStatuses.includes(status), status);
     assert.equal(canClearWakeup({ status, unsaved: true }), false, `${status} unsaved`);
   }
 });
 
 test("startup clears completion/cancellation/closure, preserves failures and interruptions, and never touches sessions", async t => {
-  const f = fixture(t, [...terminalStatuses.map(status => task(status, status)), task("keep", "pending")]);
+  const f = fixture(t, [...[...terminalStatuses, "received", "run_settled"].map(status => task(status, status)), task("keep", "pending")]);
   const sessionFile = join(f.directory, "target.jsonl");
   // The old audit remains on disk and must never rebuild cleared manifest tasks.
   writeFileSync(sessionFile, JSON.stringify({ type: "custom", customType: "pi-web:wakeup", data: task("cancelled") }) + "\n");
   const sessionBefore = readFileSync(sessionFile), sessionStat = statSync(sessionFile);
   let runtime = await f.restart();
-  for (const status of ["run_settled", "cancelled", "closed"]) {
+  for (const status of ["submitted", "received", "run_settled", "cancelled", "closed"]) {
     await expectStatus(status, 404);
-    runtime.observe({ type: "settled", wakeupId: status, at: new Date().toISOString() });
     assert.equal((await runtime.query({ wakeup_id: status })).items.length, 0);
   }
   assert.deepEqual(f.disk.read().map(item => item.wakeupId), ["run_aborted", "delivery_failed", "keep"]);
@@ -113,56 +112,24 @@ test("startup clears completion/cancellation/closure, preserves failures and int
   assert.throws(() => clearWakeupRecord("missing"), error => error.details.code === "wakeup_not_found");
 });
 
-for (const aborted of [false, true]) test(`settlement (aborted=${aborted}) ${aborted ? "retains the interruption" : "automatically clears completion"} and preserves audit`, async t => {
+test("automatic cleanup failure retains saved acceptance, pauses, then recovers on restart", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2026, 10, 15) });
-  const audit = [];
-  const f = fixture(t, [], {
-    sessions: { async assertTarget() {}, async append(record) { audit.push(record); } }, async deliver() {},
-  });
-  let runtime = await f.restart();
-  const scheduled = await runtime.schedule("source", { after_seconds: 60, message: "handoff" });
-  t.mock.timers.tick(60_000);
-  await flush();
-  const at = new Date().toISOString();
-  runtime.observe({ type: "received", wakeupId: scheduled.wakeupId, at, runId: "run", notificationEntryId: "notice" });
-  assert.equal(f.disk.read()[0].status, "received");
-  runtime.observe({ type: "settled", wakeupId: scheduled.wakeupId, at, runId: "run", aborted, responseEntryIds: ["answer"] });
-  if (aborted) {
-    assert.equal((await runtime.query()).items[0].status, "run_aborted");
-    assert.equal(f.disk.read()[0].status, "run_aborted");
-  } else {
-    assert.deepEqual((await runtime.query()).items, []);
-    assert.deepEqual(f.disk.read(), []);
-  }
-  const settled = audit.find(record => record.event === (aborted ? "run_aborted" : "run_settled"));
-  assert.equal(settled.notificationEntryId, "notice");
-  assert.deepEqual(settled.responseEntryIds, ["answer"]);
-  runtime = await f.restart();
-  runtime.observe({ type: "received", wakeupId: scheduled.wakeupId, at, runId: "run" });
-  if (aborted) {
-    assert.equal((await runtime.query()).items[0].status, "run_aborted");
-    await expectStatus(scheduled.wakeupId, 200);
-  }
-  assert.deepEqual((await runtime.query()).items, []);
-});
-
-test("automatic cleanup failure retains the saved settlement, pauses, then recovers on restart", async t => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2026, 10, 15) });
-  const f = fixture(t, [], {
-    sessions: { async assertTarget() {}, async append(record) { if (record.event === "run_settled") f.failWrites(); } },
+  const options = {
+    failCleanup: true,
+    sessions: { async assertTarget() {}, async append() {} },
     async deliver() {},
-  });
+  };
+  const f = fixture(t, [], options);
   let runtime = await f.restart();
-  const scheduled = await runtime.schedule("source", { after_seconds: 60, message: "handoff" });
+  await runtime.schedule("source", { after_seconds: 60, message: "handoff" });
   t.mock.timers.tick(60_000);
   await flush();
-  runtime.observe({ type: "settled", wakeupId: scheduled.wakeupId, at: new Date().toISOString() });
   const result = await runtime.query();
   assert.equal(result.health.state, "storage_error");
-  assert.equal(result.items[0].status, "run_settled");
+  assert.equal(result.items[0].status, "submitted");
   assert.equal(result.items[0].unsaved, undefined);
-  assert.equal(f.disk.read()[0].status, "run_settled");
-  f.failWrites(false);
+  assert.equal(f.disk.read()[0].status, "submitted");
+  options.failCleanup = false;
   runtime = await f.restart();
   assert.equal((await runtime.query()).health.state, "ready");
   assert.deepEqual(f.disk.read(), []);
@@ -180,15 +147,15 @@ test("startup cleanup failure keeps existing records and arms no pending timers"
 });
 
 test("DELETE rejects pending and restored unknown tasks without changing the manifest", async t => {
-  const statuses = ["pending", "dispatching", "submitted", "received", "unknown"];
-  const f = fixture(t, statuses.map(status => task(status, status)), { sessions: { async receipt() { return null; } } });
+  const statuses = ["pending", "dispatching", "unknown"];
+  const f = fixture(t, statuses.map(status => task(status, status)));
   await f.restart();
   const before = readFileSync(f.stateFile);
   for (const id of statuses) await expectStatus(id, 409);
   assert.deepEqual(readFileSync(f.stateFile), before);
 });
 
-test("settled observations cannot clear a task while delivery still has a pending save", async t => {
+test("DELETE rejects delivery in progress and acceptance clears it immediately", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2026, 10, 15) });
   let release, entered = false, runtime;
   const gate = new Promise(resolve => { release = resolve; });
@@ -207,33 +174,10 @@ test("settled observations cannot clear a task while delivery still has a pendin
   assert.equal(entered, true);
   assert.equal(f.disk.read()[0].status, "dispatching");
   await expectStatus(scheduled.wakeupId, 409);
-  const at = new Date().toISOString();
-  runtime.observe({ type: "received", wakeupId: scheduled.wakeupId, at, runId: "run" });
-  assert.equal(f.disk.read()[0].status, "received");
-  await expectStatus(scheduled.wakeupId, 409);
-  runtime.observe({ type: "settled", wakeupId: scheduled.wakeupId, at, runId: "run" });
-  assert.equal(f.disk.read()[0].status, "run_settled");
-  await expectStatus(scheduled.wakeupId, 409);
   release();
   await flush();
   assert.deepEqual(f.disk.read(), []);
   await expectStatus(scheduled.wakeupId, 404);
-  runtime.observe({ type: "received", wakeupId: scheduled.wakeupId, at, runId: "run" });
-  assert.deepEqual((await runtime.query()).items, []);
-});
-
-test("DELETE rejects an accepted submitted task until a terminal observation arrives", async t => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2026, 10, 15) });
-  const f = fixture(t, [], { sessions: { async assertTarget() {}, async append() {} }, async deliver() {} });
-  const runtime = await f.restart();
-  const scheduled = await runtime.schedule("source", { after_seconds: 60, message: "handoff" });
-  t.mock.timers.tick(60_000);
-  await flush();
-  assert.equal(f.disk.read()[0].status, "submitted");
-  await expectStatus(scheduled.wakeupId, 409);
-  runtime.observe({ type: "settled", wakeupId: scheduled.wakeupId, at: new Date().toISOString(), aborted: true });
-  assert.equal((await runtime.query()).items[0].status, "run_aborted");
-  await expectStatus(scheduled.wakeupId, 200);
 });
 
 test("manual DELETE remains compatible while a cancellation audit is still finishing", async t => {
@@ -268,21 +212,6 @@ test("failed cancellation cleanup retains the terminal record, pauses timers, an
   assert.deepEqual(runtime.list(), []);
   await expectStatus("terminal", 503);
   assert.deepEqual(readFileSync(f.stateFile), before);
-});
-
-test("unsaved terminal observations are retained and cannot be cleared", async t => {
-  const f = fixture(t, [task("observed", "unknown")], { sessions: { async receipt() { return null; } } });
-  const runtime = await f.restart();
-  const before = readFileSync(f.stateFile);
-  f.failWrites();
-  runtime.observe({ type: "settled", wakeupId: "observed", at: new Date().toISOString() });
-  const item = (await runtime.query()).items[0];
-  assert.equal(item.status, "run_settled");
-  assert.equal(item.unsaved, true);
-  assert.equal(canClearWakeup(item), false);
-  await expectStatus("observed", 503);
-  assert.deepEqual(readFileSync(f.stateFile), before);
-  assert.equal((await runtime.query()).items[0].unsaved, true);
 });
 
 test("DELETE without initialized runtime stays read-only and GET never acquires ownership", async t => {

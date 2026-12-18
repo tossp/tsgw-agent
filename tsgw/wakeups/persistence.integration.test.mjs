@@ -32,7 +32,7 @@ async function eventually(check) {
   assert.fail("Timed out waiting for persistent SDK wakeup evidence");
 }
 
-// Uses the real persistent runtime, SDK sessions, wrapper observer/admission and
+// Uses the real persistent runtime, SDK sessions, wrapper admission and
 // follow-up queue. Only the provider and registry/reopen boundary are isolated.
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), "wakeup-persistent-sdk-"));
@@ -113,7 +113,7 @@ async function fixture(t) {
   };
 }
 
-test("project schedule persists before any model initialization, then records real notification/run evidence", { timeout: 15000 }, async t => {
+test("project schedule persists before any model initialization, then ends on acceptance before the model replies", { timeout: 15000 }, async t => {
   const f = await fixture(t);
   const originalSource = await readFile(f.sourceFile);
   const held = f.hold();
@@ -127,24 +127,18 @@ test("project schedule persists before any model initialization, then records re
   assert.equal(initial.getCwd(), f.targetCwd);
   assert.equal(initial.getSessionName(), "Target handoff");
   assert.equal(initial.getEntries().some(entry => entry.type === "message" || entry.type === "custom_message"), false);
-  await eventually(async () => (await f.item(task.wakeupId))?.status === "received");
-  const result = await f.item(task.wakeupId), target = f.getSession(task.targetSessionId);
+  await eventually(async () => held.entered && !(await f.item(task.wakeupId)));
+  const target = f.getSession(task.targetSessionId);
   assert.equal(f.modelInitializations, 1);
   assert.equal(f.faux.state.callCount, 1);
   assert.ok(target.inner.systemPrompt.includes("TARGET_PROJECT_RULE_9371"));
   assert.equal(target.inner.systemPrompt.includes("SOURCE_PROJECT_RULE_4826"), false);
-  assert.ok(result.submittedAt && result.receivedAt && result.runId);
-  assert.ok(result.notificationEntryId && result.branchLeafId);
+  assert.equal(target.inner.isStreaming, true);
+  assert.ok(target.inner.sessionManager.getEntries().some(entry => entry.type === "custom_message" && entry.details.wakeupId === task.wakeupId));
   held.release();
-  await eventually(async () => !(await f.item(task.wakeupId)));
-  await eventually(async () => (await f.runtime.history(task.targetSessionId))[0]?.status === "run_settled");
-  const entries = target.inner.sessionManager.getEntries();
-  assert.ok(entries.some(entry => entry.id === result.notificationEntryId && entry.type === "custom_message"));
-  assert.ok(entries.some(entry => entry.type === "message" && entry.message.role === "assistant"));
-  const settled = entries.find(entry => entry.type === "custom" && entry.data?.event === "run_settled").data;
-  assert.ok(settled.settledAt && settled.runId);
-  assert.ok(settled.responseEntryIds.length > 0);
-  assert.ok(settled.responseEntryIds.every(id => entries.some(entry => entry.id === id && entry.type === "message" && entry.message.role === "assistant")));
+  await eventually(() => !target.isRunning());
+  const [history] = await f.runtime.history(task.targetSessionId);
+  assert.deepEqual(history.events.map(entry => entry.event), ["created", "submitted"]);
   assert.deepEqual(await readFile(f.sourceFile), originalSource);
   assert.deepEqual(JSON.parse(await readFile(f.stateFile, "utf8")).tasks, []);
 });
@@ -173,7 +167,7 @@ test("real model codemode calls can create by cwd and query status; cancellation
   assert.equal(SessionManager.open(targetFile).getSessionName(), "Scheduled from model");
 });
 
-test("persistent host restores an overdue pending target and never replays its settled delivery", { timeout: 15000 }, async t => {
+test("persistent host restores an overdue pending target and never replays its accepted delivery", { timeout: 15000 }, async t => {
   const f = await fixture(t);
   const task = await f.runtime.schedule(f.sourceId, { cwd: f.targetCwd, after_seconds: 0.06, message: "Resume after downtime" });
   f.runtime.dispose();
@@ -182,10 +176,8 @@ test("persistent host restores an overdue pending target and never replays its s
   const held = f.hold();
   f.faux.setResponses([held.response]);
   await f.restart();
-  await eventually(async () => (await f.item(task.wakeupId))?.status === "received");
-  assert.ok((await f.item(task.wakeupId)).recoveredAt);
+  await eventually(async () => held.entered && !(await f.item(task.wakeupId)));
   held.release();
-  await eventually(async () => !(await f.item(task.wakeupId)));
   assert.equal(f.faux.state.callCount, 1);
   await f.restart();
   await delay(80);
@@ -193,23 +185,24 @@ test("persistent host restores an overdue pending target and never replays its s
   assert.equal(await f.item(task.wakeupId), undefined);
 });
 
-test("Stop on a real busy target leaves a cleared notification unknown and never resubmits it", { timeout: 15000 }, async t => {
+test("Stop after successful queueing leaves the wakeup complete and never resubmits it", { timeout: 15000 }, async t => {
   const f = await fixture(t);
   const source = await f.open(f.sourceId, f.sourceFile), held = f.hold();
   f.faux.setResponses([held.response, answer("must not run")]);
   await source.send({ type: "prompt", message: "held ordinary run" });
   await eventually(() => held.entered);
   const task = await f.runtime.schedule(f.sourceId, { after_seconds: 0.02, message: "queued wakeup" });
-  await eventually(async () => (await f.item(task.wakeupId)).status === "submitted");
+  await eventually(async () => !(await f.item(task.wakeupId)));
+  await eventually(async () => (await f.runtime.history(f.sourceId))[0]?.status === "submitted");
   const stopped = source.send({ type: "abort" });
   held.release();
   await stopped;
   await eventually(() => !source.isRunning());
-  assert.equal((await f.item(task.wakeupId)).status, "unknown");
+  assert.equal(await f.item(task.wakeupId), undefined);
   assert.equal(source.inner.sessionManager.getEntries().some(entry => entry.type === "custom_message" && entry.customType === WAKEUP_NOTIFICATION_TYPE), false);
   assert.equal(f.faux.state.callCount, 1);
   await f.restart();
   await delay(80);
-  assert.equal((await f.item(task.wakeupId)).status, "unknown");
+  assert.equal(await f.item(task.wakeupId), undefined);
   assert.equal(f.faux.state.callCount, 1);
 });
