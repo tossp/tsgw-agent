@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,6 +131,37 @@ test("preview CLI checks next and refuses to install a stable or upstream packag
   assert.equal(getInstallKind({ pkgDir: "/npm/tsgw-agent", npmRoot: "/npm", realpath: (path) => path }), "global");
   assert.equal(getInstallKind({ pkgDir: "/npm/@tossp/tsgw-agent", npmRoot: "/npm", realpath: (path) => path }), "other");
   assert.equal(records.isRecordProcess(1, "launcher", { readCommand: () => "node /npm/bin/tsgw-agent" }), true);
+});
+
+test("update accepts a linked npm root but refuses a linked source package", async (t) => {
+  const dir = fixture(t);
+  const npmRoot = join(dir, "node_modules");
+  const linkedRoot = join(dir, "linked-root");
+  const pkgDir = join(npmRoot, manifest.name);
+  const linkedPkgDir = join(linkedRoot, manifest.name);
+  const sourcePkgDir = join(dir, "source");
+  mkdirSync(pkgDir, { recursive: true });
+  symlinkSync(npmRoot, linkedRoot, "junction");
+
+  const installs = [];
+  const base = {
+    currentVersion: "0.11.0",
+    listRecords: () => [],
+    formatRecord: () => "",
+    fetchLatest: async () => "0.12.0",
+    getNpmRoot: () => linkedRoot,
+    install: (version) => { installs.push(version); return 0; },
+    log: () => {},
+    error: () => {},
+  };
+  assert.equal(await runUpdate({ ...base, pkgDir: linkedPkgDir }), 0);
+
+  renameSync(pkgDir, sourcePkgDir);
+  symlinkSync(sourcePkgDir, pkgDir, "junction");
+  // Node normally resolves the CLI's package directory to the link target.
+  assert.equal(await runUpdate({ ...base, pkgDir: sourcePkgDir }), 1);
+  assert.equal(await runUpdate({ ...base, pkgDir: linkedPkgDir }), 1);
+  assert.deepEqual(installs, ["0.12.0"]);
 });
 
 test("update metadata rejects a different package, invalid versions and cross-channel responses", async (t) => {
