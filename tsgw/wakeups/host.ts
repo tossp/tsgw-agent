@@ -23,7 +23,8 @@ async function submitWakeup(wrapper: AgentSessionWrapper, wakeup: Wakeup): Promi
       if (event.type !== "message_start" || event.message.role !== "custom") return;
       if (event.message.customType === WAKEUP_NOTIFICATION_TYPE
         && (event.message.details as { wakeupId?: string } | undefined)?.wakeupId === wakeup.wakeupId) {
-        unsubscribe();
+        // The SDK iterates a live array. Removing this listener now skips its successor.
+        queueMicrotask(unsubscribe);
         resolve();
       }
     });

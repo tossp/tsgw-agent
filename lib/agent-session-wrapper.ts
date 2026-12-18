@@ -1382,11 +1382,15 @@ export class AgentSessionWrapper {
       if (finished) return;
       finished = true;
       this.activeMutatingCommands = Math.max(0, this.activeMutatingCommands - 1);
-      this.pendingPromptCount = Math.max(0, this.pendingPromptCount - 1);
-      this.resetIdleTimer();
-      this.notifyAgentRunCompleteIfIdle();
-      this.checkExtensionShutdown();
+      this.finishPendingPrompt();
     };
+  }
+
+  private finishPendingPrompt(): void {
+    this.pendingPromptCount = Math.max(0, this.pendingPromptCount - 1);
+    this.resetIdleTimer();
+    this.notifyAgentRunCompleteIfIdle();
+    this.checkExtensionShutdown();
   }
 
   async acquirePromptAdmission(): Promise<() => void> {
@@ -1962,10 +1966,7 @@ export class AgentSessionWrapper {
       const finishPrompt = () => {
         if (promptSettled) return;
         promptSettled = true;
-        this.pendingPromptCount = Math.max(0, this.pendingPromptCount - 1);
-        this.resetIdleTimer();
-        this.notifyAgentRunCompleteIfIdle();
-        this.checkExtensionShutdown();
+        this.finishPendingPrompt();
       };
 
       this.pendingPromptCount += 1;

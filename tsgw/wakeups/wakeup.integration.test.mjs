@@ -124,6 +124,21 @@ async function invoke(target, name, args) {
   return JSON.parse(textOf(result).split("Output:\n")[1]);
 }
 
+test("a wakeup resumes at the latest disk leaf after a CLI append", { timeout: 15000 }, async () => {
+  await withFixture(async ({ create, runtime, reopened }) => {
+    const target = await create();
+    const cli = SessionManager.open(target.file);
+    const latest = cli.appendMessage(answer("CLI continued here"));
+    target.faux.setResponses([answer()]);
+    await runtime.schedule(target.id, { after_seconds: 0.01, message: "continue" });
+    await eventually(() => target.faux.state.callCount === 1 && !target.wrapper.isRunning());
+    assert.deepEqual(reopened, [target.id]);
+    const branch = target.wrapper.inner.sessionManager.getBranch();
+    assert.ok(branch.some(entry => entry.id === latest));
+    assert.ok(branch.some(entry => entry.type === "custom_message" && entry.customType === WAKEUP_NOTIFICATION_TYPE));
+  });
+});
+
 test("all wakeup tools default to codemode, refuse direct calls and retain structured nested results", { timeout: 20_000 }, async () => {
   const outcomes = [];
   let runtime;

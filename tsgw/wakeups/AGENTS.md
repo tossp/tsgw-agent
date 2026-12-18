@@ -36,7 +36,7 @@
 | `lib/side-session.test.mjs`、`lib/rpc-manager-side.integration.test.mjs` | 侧聊工具及边界测试 | 同步新增调度工具的预期，保留写工具和 Chat only 限制。 |
 | `lib/agent-session-wrapper.ts` | abort／`clear_queue` | Stop/Recall 只中止未提交的唤醒准备，常规 SDK 事件不接入唤醒模块。 |
 | `lib/agent-session-wrapper.ts`、`lib/rpc-manager.ts` | `RpcSessionStartOptions.requireExistingSession` 及实际 open 前 | 定时投递严格重开并核对 ID，禁止 SDK 为已删目标创建替代文件；其他调用保持原语义。 |
-| `lib/agent-session-wrapper.ts` | `acquirePromptAdmission()`、`shellRunning`、`beginCustomMessageSubmission()` | 共用宿主受理、shell 状态与提交计数。 |
+| `lib/agent-session-wrapper.ts` | `acquirePromptAdmission()`、`shellRunning`、`beginCustomMessageSubmission()` | 共用宿主受理、shell 状态与 `finishPendingPrompt()` 收尾。压缩期间让出受理锁，等待宿主先恢复暂存消息。 |
 | `tsgw/session-management/index.ts`、`notification-target.ts` | `createNotificationTargets()` | 会话管理模块负责目标解析和新建，详见[接入规则](../session-management/AGENTS.md)。 |
 | `instrumentation-node.ts` | `registerNodeInstrumentation()` | Node 服务启动时初始化恢复；错误写日志，不改其他 instrumentation 初始化。 |
 | `app/api/tsgw/wakeups/route.ts`、`[wakeupId]/route.ts` | GET；详情路径 DELETE | 查询统一投影、禁缓存、非法过滤返回 400；DELETE 仅由已有 owner 清理单条已保存终态，未知记录 404、非可清理状态 409、不可写 503，不访问会话。 |
@@ -49,7 +49,7 @@
 ## 宿主依赖与升级复核
 
 - `lib/session-reader.ts` 提供文件头读取、路径解析、会话路径缓存和列表缓存；`lib/allowed-roots.ts` 提供文件访问根。新会话仅调用现有 helper，不在模块外复制缓存或路径策略。
-- 唤醒模块不解析会话记录，不追加审计。旧任务按原 ID 投递，只有明确指定项目时才允许到期新建。严格重开在 `SessionManager.open()` 前核对文件和 ID。
+- 唤醒模块不解析会话记录，不追加审计。旧任务按原 ID 投递，只有明确指定项目时才允许到期新建。严格重开在 `SessionManager.open()` 前核对文件和 ID。沿用 `evictIfDiskAhead()` 淘汰落后于磁盘的空闲 wrapper，核对 CLI 追加后的分支连续性。
 - SDK 的 `custom_message` 进入模型上下文。保持现有扩展 API，验证空闲和忙碌会话能及时确认，Stop 能中止未提交准备。
 - `clearQueue()` 不提供逐条 custom 通知标识；不得据其结果展示逐条已撤回。调度 owner 锁不解决多进程同时写同一会话，也不保证恰好一次执行。
 - Node instrumentation、进程信号、HMR 复用、`proper-lockfile` stale/update 与原子文件写入方式变化时，复核恢复、失锁暂停和旧 owner 禁写约束。

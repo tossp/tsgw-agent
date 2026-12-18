@@ -36,9 +36,14 @@ async function fixture(t, { mcp = false, tool = false, shellExecution = false, s
     gates.push(gate);
     return gate;
   };
-  const shell = hold(), connection = hold(), toolGate = hold(), binding = hold();
+  const compact = hold(), shell = hold(), connection = hold(), toolGate = hold(), binding = hold();
   let context, disposed = false;
   const extension = (pi) => {
+    pi.on("session_before_compact", async ({ preparation }) => {
+      compact.entered = true;
+      await compact.promise;
+      return { compaction: { summary: "summary", firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: 10 } };
+    });
     pi.on("session_start", async (_event, ctx) => {
       context = ctx;
       if (sessionStart) { binding.entered = true; await binding.promise; }
@@ -69,7 +74,7 @@ async function fixture(t, { mcp = false, tool = false, shellExecution = false, s
   const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null, refreshOnCreate: false });
   modelRuntime.registerNativeProvider(faux.provider);
   const services = await createAgentSessionServices({
-    cwd: dir, agentDir: dir, modelRuntime, settingsManager: SettingsManager.inMemory(),
+    cwd: dir, agentDir: dir, modelRuntime, settingsManager: SettingsManager.inMemory({ compaction: { keepRecentTokens: 1 } }),
     resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, extensionFactories: [extension] },
   });
   const manager = SessionManager.create(dir, join(dir, "sessions"));
@@ -96,11 +101,34 @@ async function fixture(t, { mcp = false, tool = false, shellExecution = false, s
     await rm(dir, { recursive: true, force: true });
   });
   const schedule = (message = "scheduled handoff", after_seconds = 0.01) => runtime.schedule(inner.sessionId, { message, after_seconds });
-  return { wrapper, inner, manager, runtime, faux, shell, connection, toolGate, binding, hold, schedule,
+  return { wrapper, inner, manager, runtime, faux, compact, shell, connection, toolGate, binding, hold, schedule,
     shutdown: () => context.shutdown(), disposed: () => disposed,
     notifications: () => manager.getEntries().filter((e) => e.type === "custom_message" && e.customType === WAKEUP_NOTIFICATION_TYPE),
   };
 }
+
+test("a wakeup yields admission to prompts parked during manual compaction", { timeout: 15000 }, async (t) => {
+  const f = await fixture(t);
+  f.faux.setResponses(Array.from({ length: 5 }, () => answer()));
+  await f.inner.prompt("one");
+  await f.inner.prompt("two");
+  const compaction = f.wrapper.send({ type: "compact" });
+  await eventually(() => f.compact.entered);
+  assert.deepEqual(await f.wrapper.send({ type: "prompt", message: "first" }), { queued: true });
+  await f.schedule();
+  await eventually(async () => (await f.runtime.query()).items[0]?.status === "dispatching");
+  await nextTurn();
+  try {
+    assert.deepEqual(await f.wrapper.send({ type: "prompt", message: "second" }), { queued: true });
+  } finally {
+    f.compact.release();
+  }
+  await compaction;
+  await eventually(() => !f.wrapper.isRunning() && f.notifications().length === 1);
+  const entries = f.manager.getEntries();
+  const prompts = entries.slice(0, entries.indexOf(f.notifications()[0])).filter(e => e.type === "message" && e.message.role === "user");
+  assert.deepEqual(prompts.slice(-2).map(e => e.message.content[0].text), ["first", "second"]);
+});
 
 test("a streaming wakeup queues beside SDK shell execution without blocking an ordinary follow-up", { timeout: 15000 }, async (t) => {
   const f = await fixture(t, { shellExecution: true });

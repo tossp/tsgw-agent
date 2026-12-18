@@ -48,7 +48,7 @@ export function createNotificationTargets(access: NotificationSessionAccess) {
         const { file } = await assertTarget(id);
         context.assertCanSubmit();
         const live = access.getSession(id);
-        session = live?.isAlive() ? live : await access.reopenSession(id, file);
+        session = live?.isAlive() && !live.evictIfDiskAhead() ? live : await access.reopenSession(id, file);
         if (session.sessionId !== id || session.sessionFile !== file) throw new Error("Session ID or path changed");
       } else {
         if (!target.newSession || !target.cwd) throw new Error("Missing notification target");
