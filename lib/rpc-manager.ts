@@ -17,7 +17,7 @@ import {
 import { cacheSessionPath, catalogFirstMessage, getLatestModelChange, invalidateSessionListCache, invalidateSessionManagerCache, invalidateSessionPathCache, readSessionHeader, resolveSessionPath } from "./session-reader";
 import { realPathOrResolved } from "./paths";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
-import { notifySessionComplete } from "./web-push";
+import { notifySessionComplete, notifySessionWaiting } from "./web-push";
 import type {
   SessionEntry,
   SessionInfo,
@@ -1121,6 +1121,11 @@ export async function startRpcSession(
       onAgentRunComplete: (completedSessionId, sessionName) => {
         void notifySessionComplete(completedSessionId, sessionName).catch((error) => {
           console.error("[pi-web] failed to send completion push:", error instanceof Error ? error.message : error);
+        });
+      },
+      onAwaitingInput: (waitingSessionId, sessionName, requestId, message) => {
+        void notifySessionWaiting(waitingSessionId, sessionName, requestId, message).catch((error) => {
+          console.error("[pi-web] failed to send waiting push:", error instanceof Error ? error.message : error);
         });
       },
       suppressCompletionNotifications: Boolean(subagentResources) || isSideChat,
