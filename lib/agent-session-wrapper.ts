@@ -1,13 +1,14 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { PiWebAgentEvent, ServerAgentEvent } from "./agent-events";
-import { getAgentDir, parseSessionEntries, SessionManager, type AgentSessionEvent, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, SessionManager, type AgentSessionEvent, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
-import { existsSync, readFileSync, statSync } from "fs";
+import { existsSync, statSync } from "fs";
 import { dirname } from "path";
 import { isDeepStrictEqual } from "util";
 import { AgentTracer } from "../tsgw/agent-tracing";
 import { reportCatAgentEvent } from "../tsgw/cat-monitoring";
+import { openReferencedSession } from "../tsgw/session-management";
 import { peekWakeupRuntime } from "../tsgw/wakeups/server";
 import { validateAgentImages } from "./image-attachments";
 import { EXTENSION_REPORTED_CODE } from "./agent-client";
@@ -1911,13 +1912,7 @@ export class AgentSessionWrapper {
         (id, maxChars) => resolveSessionReferenceForSend(
           id,
           {
-            // Quoting may migrate legacy entries in memory without rewriting the source.
-            openSessionManager: (filePath) => {
-              const entries = parseSessionEntries(readFileSync(filePath, "utf8"));
-              const header = entries[0];
-              if (header?.type !== "session" || header.id !== id) throw new Error("Referenced session is missing or invalid");
-              return SessionManager.inMemory(header.cwd, undefined, entries);
-            },
+            openSessionManager: (filePath) => openReferencedSession(filePath, id),
             resolveSessionPath,
             // The block's tooltip reads this, so it matches the sidebar's own
             // "last changed" for the same session.

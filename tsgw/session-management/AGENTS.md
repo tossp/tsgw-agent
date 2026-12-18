@@ -8,7 +8,7 @@
 - `notification-target.ts` 复用宿主的路径和文件头查询、已有会话严格重开与按项目新建。按 ID 不区分会话类型，写入前用 `evictIfDiskAhead()` 检查磁盘进度，目标丢失时拒绝投递。`notification-admission.ts` 负责提交计数、串行受理、MCP 准备和压缩／shell 等待。
 - `service.ts` 复用现有搜索、分支上下文转换、wrapper 改名和 Web 家族归档，不另建会话管理器或注册表。列表不传 cwd/archived 时覆盖全部项目和归档状态；正文搜索沿用上游限额并返回 truncated。
 - 离线观察只用 SDK parse/migrate 纯函数处理内存，不调用可能迁移并重写文件的 SessionManager.open。v1 原文件没有条目 ID；SDK 内存迁移后按文件顺序重映射为稳定的只读分页 ID，并同步 compaction 引用，避免重复读取随机生成 ID 使游标失效。活跃读取直接使用原 wrapper 的 manager；不启动、不续租、不重开会话。
-- read_session 返回当前分支最近 50 条可见消息的文本与 nextBefore；不返回图片字节和 thinking。before 用于继续读历史；目标缺失或分页位置不存在则明确失败。
+- read_session 返回当前分支最近 50 条可见消息的文本与 nextBefore；不返回图片字节和 thinking。before 用于继续读历史；目标缺失或 `before` 不在当前分支时明确失败。
 - 改名通过 renameRpcSession 协调活跃／启动／关闭 owner；只有无 owner 时才同步使用 mutable manager 追加 session_info，并失效已有缓存。比较、保存与返回统一采用 SDK 的 CR/LF→空格及 trim 规则；同名不写入，空白标题拒绝。不增加自动／固定模式，代理按技能中的当前目标规则判断调用时机。
 - 归档复用 getSessionFamily / isFamilyArchived / updateSessionUiState，作用于现有家族根，保留 pin/archive 互斥、新活动和运行中保持可见的上游行为。返回 requestedArchived 和实际 archived，不把保存标记当作已隐藏。
 - 侧聊与 Chat only 沿用上游工具边界；子代理不新增本模块工具。普通会话可按明确 ID 读取其他类型会话用于核实。
@@ -17,7 +17,8 @@
 
 | 文件 / 位置 | 原因与升级核验 |
 | --- | --- |
-| `lib/rpc-manager.ts` 的 import、普通分支 extensionFactories | 注册工具与技能资源；保持 Chat only、子代理、侧聊 allow-list、现有 builtins 和扩展加载完整。Node 路径使用相对模块公共入口以兼容 Jiti 测试。 |
+| `lib/agent-session-wrapper.ts` 的 `runPrompt()` 和 `lib/rpc-manager-session-reference.test.mjs` | `#session` 引用使用 `openReferencedSession()`，与离线读取共用文件解析及 ID 核验。通过 SDK 内存构造避免迁移写盘，暂不使用可能回写的宿主 manager 缓存。核对原文件字节、mtime 和受理顺序。 |
+| `lib/rpc-manager.ts` 的 import、普通会话和启用工具的侧聊共用的 extensionFactories | 注册工具与技能资源，侧聊执行仍由宿主策略限制；保持 Chat only、子代理、侧聊 allow-list、现有 builtins 和扩展加载完整。Node 路径使用相对模块公共入口以兼容 Jiti 测试。 |
 | `tsgw/wakeups/host.ts` 的定时投递 | 通过 `createNotificationTargets()` 取得目标并受理通知。调度所有权与 SDK 提交确认由唤醒模块管理。 |
 | `lib/rpc-manager.ts` 的 `initializeWakeups()` | 注入宿主会话查找、严格重开和新建函数。核对会话 ID、文件头与项目目录，沿用宿主缓存和文件访问根。 |
 | `package.json` 的 files | 发布新技能资源，测试清单已包含 tsgw/**/*.test.mjs，无需额外测试脚本。 |
@@ -25,7 +26,7 @@
 
 ## 依赖与验证
 
-复核 SDK parseSessionEntries / migrateSessionEntries 的纯内存行为、getEntries/getLeafId/getSessionName、宿主 mergeSessionLists / listAllSessions、buildSessionContext 分页、searchSessionContents 的有界搜索、renameRpcSession owner 时序、sidebar 家族归档及 UI state 锁。不得复制这些实现来绕过宿主约定。
+复核宿主 `realPathOrResolved`、`sliceActiveBranch`、SDK parseSessionEntries / migrateSessionEntries 的纯内存行为、getEntries/getLeafId/getSessionName、宿主 mergeSessionLists / listAllSessions、buildSessionContext 分页、searchSessionContents 的有界搜索、renameRpcSession owner 时序、sidebar 家族归档及 UI state 锁。不得复制这些实现来绕过宿主约定。
 
 ```sh
 node --experimental-strip-types --test "tsgw/session-management/*.test.mjs" lib/rpc-manager-side.integration.test.mjs app/api/sessions/rename-route.test.mjs

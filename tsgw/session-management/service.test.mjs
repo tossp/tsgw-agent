@@ -104,6 +104,7 @@ test("read paginates the actual branch without rewriting old files or exposing m
   assert.ok(!JSON.stringify([page, prior]).includes("BASE64_SECRET"));
   assert.ok(!JSON.stringify([page, prior]).includes("UNSELECTED BRANCH"));
   assert.ok(prior.messages[0].text.includes("\u2028"));
+  await assert.rejects(readManagedSession(original.id, "other"), /Pagination entry/);
   await assert.rejects(readManagedSession(original.id, "missing"), /Pagination entry/);
   assert.deepEqual(await readFile(original.file), beforeBytes);
   assert.equal((await stat(original.file)).mtimeMs, beforeStat.mtimeMs);

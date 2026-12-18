@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import {
-  migrateSessionEntries, parseSessionEntries, type SessionEntry as PiSessionEntry,
+  migrateSessionEntries, parseSessionEntries, SessionManager, type SessionEntry as PiSessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import {
   buildSessionContext, invalidateSessionListCache, invalidateSessionManagerCache,
-  openSessionManager, resolveSessionPath,
+  openSessionManager, resolveSessionPath, sliceActiveBranch,
 } from "../../lib/session-reader";
 import { listSessionFamilies, getSessionFamily } from "../../lib/session-family";
 import { isFamilyArchived } from "../../lib/session-tree";
@@ -37,6 +37,18 @@ export async function listManagedSessions(input: SessionListInput = {}, signal?:
   };
 }
 
+function readSessionFile(path: string, sessionId: string) {
+  const parsed = parseSessionEntries(readFileSync(path, "utf8"));
+  const header = parsed[0];
+  if (header?.type !== "session" || header.id !== sessionId) throw new Error("Session header does not match target ID");
+  return { parsed, header };
+}
+
+export function openReferencedSession(path: string, sessionId: string) {
+  const { parsed, header } = readSessionFile(path, sessionId);
+  return SessionManager.inMemory(header.cwd, undefined, parsed);
+}
+
 /** SDK parsing/migration is in memory: observation must never rewrite an old JSONL. */
 async function sessionSnapshot(sessionId: string) {
   const { getRpcSession } = await import("../../lib/rpc-manager");
@@ -47,9 +59,7 @@ async function sessionSnapshot(sessionId: string) {
   }
   const path = await resolveSessionPath(sessionId);
   if (!path) throw new Error("Session not found");
-  const parsed = parseSessionEntries(readFileSync(path, "utf8"));
-  const header = parsed[0];
-  if (header?.type !== "session" || header.id !== sessionId) throw new Error("Session header does not match target ID");
+  const { parsed, header } = readSessionFile(path, sessionId);
   const legacy = (header.version ?? 1) < 2;
   migrateSessionEntries(parsed);
   const entries = parsed.filter((entry): entry is PiSessionEntry => entry.type !== "session");
@@ -60,8 +70,11 @@ async function sessionSnapshot(sessionId: string) {
 
 export async function readManagedSession(sessionId: string, before?: string) {
   const snapshot = await sessionSnapshot(sessionId);
-  if (before && !snapshot.entries.some(entry => entry.id === before)) throw new Error("Pagination entry not found in session");
-  const context = buildSessionContext(snapshot.entries as SessionEntry[], before ?? snapshot.leafId, {
+  const entries = snapshot.entries as SessionEntry[];
+  if (before && (!snapshot.leafId || !sliceActiveBranch(entries, snapshot.leafId, entries.length).some(entry => entry.id === before))) {
+    throw new Error("Pagination entry not found on the current branch");
+  }
+  const context = buildSessionContext(entries, before ?? snapshot.leafId, {
     tail: 50, excludeLeaf: Boolean(before), deferThinking: true, deferToolResultImages: true, sessionId,
   });
   return {
