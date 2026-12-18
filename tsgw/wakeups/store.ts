@@ -6,15 +6,15 @@ import type { WakeupStatus, WakeupTask } from "./types";
 const statuses = new Set<WakeupStatus>([
   "pending", "dispatching", "submitted", "run_aborted", "delivery_failed", "cancelled", "unknown", "closed",
 ]);
-const requiredStrings = ["wakeupId", "sourceSessionId", "targetSessionId", "message"] as const;
+const requiredStrings = ["wakeupId", "sourceSessionId", "message"] as const;
 const requiredDates = ["createdAt", "scheduledAt", "updatedAt"] as const;
-const optionalStrings = ["cwd", "runId", "notificationEntryId", "branchLeafId", "error", "closeReason"] as const;
+const optionalStrings = ["cwd", "targetSessionId", "title", "runId", "notificationEntryId", "branchLeafId", "error", "closeReason"] as const;
 const optionalDates = [
   "dispatchingAt", "submittedAt", "receivedAt", "settledAt", "cancelledAt", "recoveredAt", "closedAt",
 ] as const;
 const keys = new Set<string>([
   ...requiredStrings, ...requiredDates, ...optionalStrings, ...optionalDates,
-  "status", "responseEntryIds", "aborted",
+  "status", "newSession", "responseEntryIds", "aborted",
 ]);
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -37,6 +37,10 @@ function validateTasks(value: unknown): asserts value is WakeupTask[] {
       || requiredDates.some((key) => !validDate(task[key]))
       || optionalStrings.some((key) => key in task && typeof task[key] !== "string")
       || optionalDates.some((key) => key in task && !validDate(task[key]))
+      || ("targetSessionId" in task && !task.targetSessionId)
+      || ("newSession" in task
+        ? task.newSession !== true || !task.cwd || (task.status === "pending" && "targetSessionId" in task)
+        : !task.targetSessionId || "title" in task)
       || !statuses.has(task.status as WakeupStatus)
       || ("aborted" in task && typeof task.aborted !== "boolean")
       || ("responseEntryIds" in task && (!Array.isArray(task.responseEntryIds)

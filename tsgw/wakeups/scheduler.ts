@@ -8,7 +8,10 @@
 export type Wakeup = {
   wakeupId: string;
   sourceSessionId: string;
-  targetSessionId: string;
+  targetSessionId?: string;
+  newSession?: true;
+  cwd?: string;
+  title?: string;
   createdAt: string;
   scheduledAt: string;
   message: string;

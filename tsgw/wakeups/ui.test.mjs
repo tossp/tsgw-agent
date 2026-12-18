@@ -75,6 +75,14 @@ for (const locale of ["en", "zh-CN", "zh-TW"]) test(`real React row renders safe
   assert.ok(!html.includes(wakeupText(locale, "armed")));
 });
 
+test("a scheduled project has only a source link until creation", () => {
+  const project = renderToStaticMarkup(React.createElement(WakeupRow, { locale: "en", item: task("project", {
+    targetSessionId: undefined, newSession: true, title: "Review later",
+  }) }));
+  assert.ok(project.includes("Review later"));
+  assert.equal(project.match(/session=/g)?.length, 1);
+});
+
 test("only saved terminal rows offer cleanup, and unavailable ownership disables it", () => {
   for (const status of ["pending", "dispatching", "submitted", "unknown", "run_aborted", "delivery_failed", "cancelled", "closed"]) {
     const html = renderToStaticMarkup(React.createElement(WakeupRow, { locale: "en", item: task(status, { status }), onClear() {}, clearDisabled: true }));

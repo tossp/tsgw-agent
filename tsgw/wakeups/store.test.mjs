@@ -76,6 +76,8 @@ test("corrupt, unknown-version and invalid task files throw and preserve bytes/m
     ...[
       null, [], {}, task({ wakeupId: "" }), task({ sourceSessionId: 3 }),
       task({ targetSessionId: null }), task({ message: [] }), task({ status: "done" }),
+      task({ targetSessionId: undefined, cwd: "/project" }), task({ newSession: true, cwd: "/project" }),
+      task({ targetSessionId: undefined, newSession: true }), task({ targetSessionId: undefined, newSession: false, cwd: "/project" }),
       task({ createdAt: "never" }), task({ scheduledAt: null }), task({ updatedAt: "" }),
       task({ cwd: 5 }), task({ receivedAt: "invalid" }), task({ aborted: "yes" }),
       task({ responseEntryIds: "entry" }), task({ responseEntryIds: [3] }),

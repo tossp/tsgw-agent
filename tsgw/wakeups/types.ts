@@ -2,7 +2,6 @@ import type { Wakeup } from "./scheduler";
 
 export type WakeupStatus = "pending" | "dispatching" | "submitted" | "run_aborted" | "delivery_failed" | "cancelled" | "unknown" | "closed";
 export interface WakeupTask extends Wakeup {
-  cwd?: string;
   status: WakeupStatus;
   updatedAt: string;
   dispatchingAt?: string;
@@ -43,6 +42,3 @@ export interface WakeupQueryResult {
   nextCursor: string | null;
   health: WakeupHealth;
 }
-
-export interface WakeupDiagnostic { code: string; message: string }
-export type WakeupResult = Wakeup & { diagnostics?: WakeupDiagnostic[] };

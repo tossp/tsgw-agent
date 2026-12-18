@@ -7,13 +7,12 @@ import { WakeupOperationError, type WakeupRuntime } from "./runtime";
 export const WAKEUP_TOOL_NAMES = ["schedule_wakeup", "query_wakeups", "cancel_wakeup", "close_wakeup", "clear_wakeup"] as const;
 
 const wakeupSchema = Type.Object({
-  wakeupId: Type.String(), sourceSessionId: Type.String(), targetSessionId: Type.String(),
+  wakeupId: Type.String(), sourceSessionId: Type.String(), targetSessionId: Type.Optional(Type.String()),
   createdAt: Type.String(), scheduledAt: Type.String(), message: Type.String(),
-  diagnostics: Type.Optional(Type.Array(Type.Object({ code: Type.String(), message: Type.String() }))),
+  cwd: Type.Optional(Type.String()), title: Type.Optional(Type.String()), newSession: Type.Optional(Type.Literal(true)),
 });
 const operationErrorSchema = Type.Object({
-  code: Type.String(), scheduled: Type.Optional(Type.Literal(false)),
-  targetSessionId: Type.Optional(Type.String()), cancellationConfirmed: Type.Optional(Type.Literal(false)),
+  code: Type.String(), cancellationConfirmed: Type.Optional(Type.Literal(false)),
 });
 const querySchema = Type.Object({
   wakeup_id: Type.Optional(Type.String({ minLength: 1 })), session_id: Type.Optional(Type.String({ minLength: 1 })),
@@ -28,7 +27,7 @@ const querySchema = Type.Object({
 const queryResultSchema = Type.Object({
   items: Type.Array(Type.Intersect([Type.Omit(wakeupSchema, ["message"]), Type.Object({
     message: Type.Optional(Type.String()), summary: Type.String(), armed: Type.Boolean(), status: Type.String(), updatedAt: Type.String(),
-    cwd: Type.Optional(Type.String()), dispatchingAt: Type.Optional(Type.String()), submittedAt: Type.Optional(Type.String()),
+    dispatchingAt: Type.Optional(Type.String()), submittedAt: Type.Optional(Type.String()),
     cancelledAt: Type.Optional(Type.String()), recoveredAt: Type.Optional(Type.String()),
     closedAt: Type.Optional(Type.String()), closeReason: Type.Optional(Type.String()),
     error: Type.Optional(Type.String()), unsaved: Type.Optional(Type.Boolean()),
@@ -43,39 +42,36 @@ function result(value: unknown) {
   return { content: [{ type: "text" as const, text }], details: value, structuredContent: value as JsonValue };
 }
 
-export function createWakeupExtension(runtime: WakeupRuntime): InlineExtension {
+export function createWakeupExtension(runtime: WakeupRuntime, scheduleOnly = false): InlineExtension {
   return {
     name: "pi-web-wakeup", hidden: true,
     factory: (pi) => {
       // Next runs from the installed package root, not the agent session's cwd.
-      pi.on("resources_discover", () => ({
+      if (!scheduleOnly) pi.on("resources_discover", () => ({
         skillPaths: [join(process.cwd(), "tsgw/wakeups/skills/tsgw-session-wakeup/SKILL.md")],
       }));
       pi.registerTool(defineTool({
-        name: "schedule_wakeup", label: "Schedule wakeup", exposure: "codemode",
-        description: "Schedule a persistent one-time wakeup. Default target is this session; provide session_id for an existing ordinary session, OR cwd (optional title) to create a normal session in that project immediately. Specify after_seconds OR at with a timezone. Pending tasks survive restart; overdue pending tasks are submitted once on recovery. Uncertain dispatches are not retried. Only the handoff message transfers, not source context or permissions; subagent targets are forbidden.",
+        name: "schedule_wakeup", label: "Schedule wakeup", exposure: scheduleOnly ? "direct" : "codemode",
+        description: "Schedule a persistent one-time wakeup. Default target is this session; provide session_id for any existing session, OR cwd (optional title) to create a normal session in that project only when due. Missing session IDs never create replacement sessions. Specify after_seconds OR at with a timezone. Pending tasks survive restart; overdue pending tasks are submitted once on recovery. Uncertain dispatches are not retried. Only the handoff message transfers, not source context or permissions.",
         promptSnippet: "Schedule a one-time session wakeup or handoff",
-        promptGuidelines: ["Use schedule_wakeup for deferred work; do not sleep or poll until the due time. Use query_wakeups to verify persistent status and storage health; acceptance or queueing completes delivery. Wakeups do not track execution."],
+        promptGuidelines: scheduleOnly ? ["Schedule a handoff by session ID or project directory. Acceptance or queueing completes delivery."] : ["Use schedule_wakeup for deferred work; do not sleep or poll until the due time. Use query_wakeups to verify persistent status and storage health; acceptance or queueing completes delivery. Wakeups do not track execution."],
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         executionMode: "sequential",
         parameters: Type.Object({
-          session_id: Type.Optional(Type.String({ minLength: 1, description: "Existing ordinary target session ID. Defaults to this session; never a subagent." })),
-          cwd: Type.Optional(Type.String({ minLength: 1, description: "Existing absolute project directory; creates a new ordinary target now. Mutually exclusive with session_id." })),
+          session_id: Type.Optional(Type.String({ minLength: 1, description: "Existing target session ID. Defaults to this session." })),
+          cwd: Type.Optional(Type.String({ minLength: 1, description: "Existing absolute project directory; creates a new ordinary target when due. Mutually exclusive with session_id." })),
           title: Type.Optional(Type.String({ minLength: 1, description: "Optional name for a new target; requires cwd." })),
           after_seconds: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "Positive delay in seconds. Mutually exclusive with at." })),
           at: Type.Optional(Type.String({ description: "Future ISO 8601 time with Z or numeric timezone, e.g. 2026-11-01T09:00:00+08:00. Mutually exclusive with after_seconds." })),
           message: Type.String({ minLength: 1, description: "Instructions to continue later, including the context needed for a cross-session handoff." }),
         }),
-        outputSchema: Type.Union([wakeupSchema, operationErrorSchema]),
+        outputSchema: wakeupSchema,
         async execute(_id, input, signal, _update, ctx) {
           signal?.throwIfAborted();
-          try { return result(await runtime.schedule(ctx.sessionManager.getSessionId(), input)); }
-          catch (error) {
-            if (error instanceof WakeupOperationError) return { ...result(error.details), isError: true };
-            throw error;
-          }
+          return result(await runtime.schedule(ctx.sessionManager.getSessionId(), input));
         },
       }));
+      if (scheduleOnly) return;
       pi.registerTool(defineTool({
         name: "cancel_wakeup", label: "Cancel wakeup", exposure: "codemode",
         description: "Cancel a pending wakeup by its UUIDv7 ID. Does not stop a session or retract an already submitted message. Refuses an ID no longer pending in this server process.",
@@ -112,7 +108,6 @@ export function createWakeupExtension(runtime: WakeupRuntime): InlineExtension {
         parameters: Type.Object({ wakeup_id: Type.String({ minLength: 1 }), reason: Type.String({ minLength: 1, description: "Investigation findings and disposition, including any separately arranged follow-up." }) }),
         outputSchema: Type.Union([Type.Object({
           wakeupId: Type.String(), status: Type.Literal("closed"), closedAt: Type.String(), closeReason: Type.String(),
-          diagnostics: Type.Optional(Type.Array(Type.Object({ code: Type.String(), message: Type.String() }))),
         }), operationErrorSchema]),
         async execute(_id, input, signal) {
           signal?.throwIfAborted();

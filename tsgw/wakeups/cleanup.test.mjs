@@ -37,9 +37,10 @@ function fixture(t, tasks = [], options = {}) {
   const store = new WakeupStore(stateFile, { write(file, contents) {
     if (failWrite || options.failCleanup && !JSON.parse(contents).tasks.length) throw new Error("injected cleanup write failure");
     writePrivateFileAtomicSync(file, contents);
+    options.afterSave?.(file);
   } });
   // Every session operation is forbidden unless a delivery test explicitly needs it.
-  const sessions = Object.fromEntries(["assertTarget", "append", "read", "create", "receipt"].map(key => [key, async () => {
+  const sessions = Object.fromEntries(["assertTarget", "projectDirectory"].map(key => [key, async () => {
     sessionCalls.push(key);
     assert.fail(`cleanup touched session ${key}`);
   }]));
@@ -63,7 +64,6 @@ function fixture(t, tasks = [], options = {}) {
     if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousDir;
     if (previousRuntime === undefined) delete globalThis[runtimeKey]; else globalThis[runtimeKey] = previousRuntime;
     rmSync(directory, { recursive: true, force: true });
-    // Audit/receipt paths catch errors, so also detect calls whose failure was swallowed.
     assert.deepEqual(sessionCalls, [], "cleanup must not access session storage");
   });
   return { directory, stateFile, disk, restart, failWrites: (enabled = true) => { failWrite = enabled; }, lose: () => lost() };
@@ -116,7 +116,7 @@ test("automatic cleanup failure retains saved acceptance, pauses, then recovers 
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2026, 10, 15) });
   const options = {
     failCleanup: true,
-    sessions: { async assertTarget() {}, async append() {} },
+    sessions: { async assertTarget() {} },
     async deliver() {},
   };
   const f = fixture(t, [], options);
@@ -161,7 +161,7 @@ test("DELETE rejects delivery in progress and acceptance clears it immediately",
   const gate = new Promise(resolve => { release = resolve; });
   t.after(() => release());
   const f = fixture(t, [], {
-    sessions: { async assertTarget() {}, async append() {} },
+    sessions: { async assertTarget() {} },
     async deliver() {
       entered = true;
       await gate;
@@ -180,27 +180,10 @@ test("DELETE rejects delivery in progress and acceptance clears it immediately",
   await expectStatus(scheduled.wakeupId, 404);
 });
 
-test("manual DELETE remains compatible while a cancellation audit is still finishing", async t => {
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  t.after(() => release());
-  const f = fixture(t, [task("terminal", "pending")], {
-    sessions: { async append(record) { if (record.event === "cancelled") await gate; } },
-  });
-  const runtime = await f.restart();
-  const cancelling = runtime.cancel("terminal");
-  await flush();
-  assert.equal(f.disk.read()[0].status, "cancelled");
-  assert.deepEqual(await expectStatus("terminal", 200), { wakeupId: "terminal" });
-  release();
-  await cancelling;
-  assert.deepEqual(f.disk.read(), []);
-});
-
 test("failed cancellation cleanup retains the terminal record, pauses timers, and rejects subsequent writes", async t => {
   let before;
   const f = fixture(t, [task("terminal", "pending"), task("pending", "pending")], {
-    sessions: { async append() { before = readFileSync(f.stateFile); f.failWrites(); } },
+    afterSave(file) { before = readFileSync(file); f.failWrites(); },
   });
   const runtime = await f.restart();
   assert.equal(runtime.list().length, 2);

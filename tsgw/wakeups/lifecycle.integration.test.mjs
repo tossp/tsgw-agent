@@ -10,9 +10,7 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
 const { AgentSessionWrapper } = await jiti.import("../../lib/rpc-manager.ts");
-const { createWakeupHost } = await jiti.import("./host.ts");
-const { createSessionOwnerAccess } = await jiti.import("./session-owner.ts");
-const { WAKEUP_NOTIFICATION_TYPE } = await jiti.import("./history.ts");
+const { createWakeupHost, WAKEUP_NOTIFICATION_TYPE } = await jiti.import("./host.ts");
 const answer = (text = "done") => fauxAssistantMessage([fauxText(text)]);
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -87,7 +85,6 @@ async function fixture(t, { mcp = false, tool = false, shellExecution = false, s
   const getSession = () => wrapper.isAlive() ? wrapper : undefined;
   const runtime = createWakeupHost({ getSession, resolvePath: async () => manager.getSessionFile(),
     reopenSession: () => assert.fail("this active target must not reopen"),
-    withSessionOwner: createSessionOwnerAccess(getSession, () => null),
   });
   t.after(async () => {
     runtime.dispose();
@@ -98,9 +95,8 @@ async function fixture(t, { mcp = false, tool = false, shellExecution = false, s
     else process.env.PI_CODING_AGENT_DIR = previousDir;
     await rm(dir, { recursive: true, force: true });
   });
-  const history = () => runtime.history(inner.sessionId);
   const schedule = (message = "scheduled handoff", after_seconds = 0.01) => runtime.schedule(inner.sessionId, { message, after_seconds });
-  return { wrapper, inner, manager, runtime, faux, shell, connection, toolGate, binding, hold, history, schedule,
+  return { wrapper, inner, manager, runtime, faux, shell, connection, toolGate, binding, hold, schedule,
     shutdown: () => context.shutdown(), disposed: () => disposed,
     notifications: () => manager.getEntries().filter((e) => e.type === "custom_message" && e.customType === WAKEUP_NOTIFICATION_TYPE),
   };
@@ -116,7 +112,7 @@ test("a streaming wakeup queues beside SDK shell execution without blocking an o
   await eventually(() => f.shell.entered);
   assert.equal(f.inner.isBashRunning, true, "real SDK executeBash is active on extension operations");
   const timer = await f.schedule();
-  await eventually(async () => (await f.history())[0]?.status === "submitted");
+  await eventually(async () => (await f.runtime.query()).items.length === 0);
   await f.wrapper.send({ type: "prompt", message: "ordinary queued follow-up", streamingBehavior: "followUp" });
   assert.equal(f.wrapper.shellRunning, true);
   assert.equal(f.faux.state.callCount, 1, "both submissions were accepted before the held model or shell finished");
@@ -139,10 +135,10 @@ test("after MCP preparation a new wakeup run waits for an unfinished user_bash h
   await delay(120); // More than two host polling intervals: only userBashPending keeps it out.
   assert.equal(f.faux.state.callCount, 0);
   assert.equal(f.notifications().length, 0);
-  assert.equal((await f.history())[0].status, "inactive", "due but not yet submitted");
+  assert.equal((await f.runtime.query()).items[0].status, "dispatching");
   f.shell.release();
   await bash;
-  await eventually(async () => (await f.history())[0]?.status === "submitted");
+  await eventually(async () => (await f.runtime.query()).items.length === 0);
   await eventually(() => !f.wrapper.isRunning());
   assert.equal(f.faux.state.callCount, 1);
 });
@@ -161,7 +157,7 @@ test("wakeup preparation counts as pending and defers extension shutdown through
   assert.equal(f.wrapper.isAlive(), true);
   assert.equal(f.disposed(), false);
   f.connection.release();
-  await eventually(async () => model.entered && (await f.history()).find((e) => e.wakeupId === due.wakeupId)?.status === "submitted");
+  await eventually(async () => model.entered && !(await f.runtime.query({ wakeup_id: due.wakeupId })).items.length);
   assert.equal(f.wrapper.isAlive(), true, "acceptance does not wait for the model, shutdown still does");
   model.release();
   await eventually(() => !f.wrapper.isAlive());
@@ -176,7 +172,7 @@ test("Stop withdraws a wakeup waiting for session_start before any model run", {
   await f.schedule();
   await eventually(() => f.wrapper.isRunning());
   await f.wrapper.send({ type: "abort" });
-  await eventually(async () => (await f.history())[0]?.status === "failed");
+  await eventually(async () => (await f.runtime.query()).items[0]?.status === "delivery_failed");
   assert.equal(f.faux.state.callCount, 0);
   assert.equal(f.notifications().length, 0);
   assert.equal(f.wrapper.isRunning(), false, "Stop releases the submission count without waiting for session_start");
@@ -184,7 +180,6 @@ test("Stop withdraws a wakeup waiting for session_start before any model run", {
   await f.wrapper.waitUntilReady();
   await nextTurn();
   assert.equal(f.faux.state.callCount, 0, "finishing session_start must not deliver the withdrawn wakeup");
-  assert.deepEqual((await f.history())[0].events.map((e) => e.event), ["created", "failed"]);
 });
 
 test("Stop may clear an accepted queued wakeup without replaying or relabelling it failed", { timeout: 15000 }, async (t) => {
@@ -193,16 +188,13 @@ test("Stop may clear an accepted queued wakeup without replaying or relabelling 
   await f.wrapper.send({ type: "prompt", message: "start tool" });
   await eventually(() => f.toolGate.entered);
   const timer = await f.schedule();
-  await eventually(async () => (await f.history())[0]?.status === "submitted");
+  await eventually(async () => (await f.runtime.query()).items.length === 0);
   await f.wrapper.send({ type: "abort" });
   await eventually(() => !f.wrapper.isRunning());
   assert.equal(f.notifications().length, 0, "SDK clearQueue drops queued custom follow-ups too");
   await f.wrapper.send({ type: "prompt", message: "next ordinary run" });
   await eventually(() => !f.wrapper.isRunning());
   assert.equal(f.notifications().length, 0);
-  const history = await f.history();
-  assert.equal(history[0].wakeupId, timer.wakeupId);
-  assert.equal(history[0].status, "submitted");
-  assert.deepEqual(history[0].events.map((e) => e.event), ["created", "submitted"]);
+  assert.deepEqual((await f.runtime.query({ wakeup_id: timer.wakeupId })).items, []);
   assert.deepEqual(f.runtime.list(), []);
 });

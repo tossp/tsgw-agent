@@ -1,18 +1,15 @@
 import { dirname } from "node:path";
 import { uuidv7 } from "@earendil-works/pi-ai";
 import { WakeupScheduler, type Wakeup } from "./scheduler";
-import { wakeupHistory, type WakeupEvent, type WakeupRecord } from "./history";
 import { WakeupStore } from "./store";
 import { acquireWakeupOwnership } from "./ownership";
 import { projectWakeups, validateWakeupQuery } from "./query";
 import { canAutoClearWakeup, canClearWakeup } from "./cleanup";
-import type { WakeupHealth, WakeupQuery, WakeupResult, WakeupTask } from "./types";
+import type { WakeupHealth, WakeupQuery, WakeupTask } from "./types";
 
-export interface WakeupSessionStore {
+export interface WakeupTargets {
   assertTarget(sessionId: string): Promise<void | { cwd: string }>;
-  append(record: WakeupRecord, assertCanAppend: () => void): Promise<void>;
-  read(sessionId: string): Promise<Parameters<typeof wakeupHistory>[0]>;
-  create?(cwd: string, title?: string): Promise<{ sessionId: string; cwd: string }>;
+  projectDirectory(cwd: string): string;
 }
 export interface ScheduleWakeupInput {
   session_id?: string;
@@ -25,6 +22,7 @@ export interface ScheduleWakeupInput {
 export interface WakeupDeliveryContext {
   signal: AbortSignal;
   assertCanSubmit(): void;
+  bindSession(sessionId: string): void;
 }
 export interface WakeupRuntimeOptions {
   stateFile?: string;
@@ -32,25 +30,24 @@ export interface WakeupRuntimeOptions {
   acquireOwnership?: typeof acquireWakeupOwnership;
 }
 export class WakeupOperationError extends Error {
-  constructor(message: string, readonly details: { code: string; scheduled?: false; targetSessionId?: string; cancellationConfirmed?: false }) {
+  constructor(message: string, readonly details: { code: string; cancellationConfirmed?: false }) {
     super(message);
   }
 }
 
-/** The persistent task state owns recovery; session metadata is an audit mirror. */
 export class WakeupRuntime {
   private readonly scheduler: WakeupScheduler;
   private readonly store?: WakeupStore;
   private readonly stateDirectory?: string;
   private tasks = new Map<string, WakeupTask>();
   private readonly unsaved = new Map<string, WakeupTask>();
-  private readonly submissions = new Map<string, { target: string; controller: AbortController }>();
+  private readonly submissions = new Map<string, { target?: string; controller: AbortController }>();
   private health: WakeupHealth;
   private owner?: Awaited<ReturnType<typeof acquireWakeupOwnership>>;
   private readonly initialized: Promise<void>;
   private disposed = false;
 
-  constructor(private readonly sessions: WakeupSessionStore, deliver: (wakeup: Wakeup, context: WakeupDeliveryContext) => Promise<void>, options: WakeupRuntimeOptions = {}) {
+  constructor(private readonly sessions: WakeupTargets, deliver: (wakeup: Wakeup, context: WakeupDeliveryContext) => Promise<void>, options: WakeupRuntimeOptions = {}) {
     this.store = options.store ?? (options.stateFile ? new WakeupStore(options.stateFile) : undefined);
     if (this.store && !options.stateFile) throw new Error("stateFile is required with a persistent wakeup store");
     this.stateDirectory = options.stateFile ? dirname(options.stateFile) : undefined;
@@ -63,7 +60,7 @@ export class WakeupRuntime {
 
   ready(): Promise<void> { return this.initialized; }
 
-  async schedule(sourceSessionId: string, input: ScheduleWakeupInput): Promise<WakeupResult> {
+  async schedule(sourceSessionId: string, input: ScheduleWakeupInput): Promise<Wakeup> {
     const now = Date.now();
     const scheduledAt = wakeupTime(input, now);
     const message = input.message.trim();
@@ -74,36 +71,24 @@ export class WakeupRuntime {
     if (!targetId || (input.cwd !== undefined && !input.cwd.trim())) throw new Error("Target must not be empty");
     await this.ready();
     this.assertWritable();
-    let targetSessionId = targetId;
-    let cwd: string | undefined;
-    let created = false;
+    const wakeup: Wakeup = { wakeupId: uuidv7(), sourceSessionId, createdAt: new Date(now).toISOString(), scheduledAt, message };
     if (input.cwd !== undefined) {
-      if (!this.sessions.create) throw new Error("Creating a wakeup session is unavailable");
-      const target = await this.sessions.create(input.cwd, input.title?.trim());
-      targetSessionId = target.sessionId;
-      cwd = target.cwd;
-      created = true;
+      wakeup.newSession = true;
+      wakeup.cwd = this.sessions.projectDirectory(input.cwd);
+      if (input.title) wakeup.title = input.title.trim();
+    } else {
+      const target = await this.sessions.assertTarget(targetId);
+      wakeup.targetSessionId = targetId;
+      if (target) wakeup.cwd = target.cwd;
     }
-    try {
-      const target = await this.sessions.assertTarget(targetSessionId);
-      cwd ??= target?.cwd;
-      this.assertWritable();
-      const wakeup: Wakeup = { wakeupId: uuidv7(), sourceSessionId, targetSessionId, createdAt: new Date(now).toISOString(), scheduledAt, message };
-      this.save({ ...wakeup, ...(cwd ? { cwd } : {}), status: "pending", updatedAt: new Date().toISOString() });
-      this.scheduler.add(wakeup);
-      const diagnostics = await this.audit(wakeup, "created");
-      return diagnostics ? { ...wakeup, diagnostics } : wakeup;
-    } catch (error) {
-      if (created) throw new WakeupOperationError(`Session ${targetSessionId} was created, but its wakeup was not scheduled: ${errorText(error)}`, {
-        code: "session_created_wakeup_not_scheduled", scheduled: false, targetSessionId,
-      });
-      throw error;
-    }
+    this.save({ ...wakeup, status: "pending", updatedAt: new Date().toISOString() });
+    this.scheduler.add(wakeup);
+    return wakeup;
   }
 
   list(): Wakeup[] { return this.scheduler.list(); }
 
-  async cancel(wakeupId: string): Promise<WakeupResult> {
+  async cancel(wakeupId: string): Promise<Wakeup> {
     await this.ready();
     this.assertWritable();
     const task = this.tasks.get(wakeupId);
@@ -114,9 +99,8 @@ export class WakeupRuntime {
       throw new WakeupOperationError(errorText(error), { code: "wakeup_cancel_not_saved", cancellationConfirmed: false });
     }
     const wakeup = this.scheduler.cancel(wakeupId)!;
-    const diagnostics = await this.audit(wakeup, "cancelled");
     this.clearEnded(wakeupId);
-    return diagnostics ? { ...wakeup, diagnostics } : wakeup;
+    return wakeup;
   }
 
   async close(wakeupId: string, reason: string) {
@@ -131,12 +115,10 @@ export class WakeupRuntime {
     }
     const closedAt = new Date().toISOString();
     this.save({ ...task, status: "closed", closedAt, closeReason, updatedAt: closedAt });
-    const diagnostics = await this.audit(task, "closed", { closeReason });
     this.clearEnded(wakeupId);
-    return { wakeupId, status: "closed" as const, closedAt, closeReason, ...(diagnostics ? { diagnostics } : {}) };
+    return { wakeupId, status: "closed" as const, closedAt, closeReason };
   }
 
-  /** Remove only the manifest record; never touch the target session or its audit. */
   clear(wakeupId: string): { wakeupId: string } {
     this.assertWritable();
     const task = this.unsaved.get(wakeupId) ?? this.tasks.get(wakeupId);
@@ -149,8 +131,6 @@ export class WakeupRuntime {
     this.saveTasks(next);
     return { wakeupId };
   }
-
-  async history(sessionId: string) { return wakeupHistory(await this.sessions.read(sessionId), this.list(), sessionId); }
 
   async query(input: WakeupQuery = {}) {
     validateWakeupQuery(input);
@@ -233,13 +213,22 @@ export class WakeupRuntime {
     const task = this.tasks.get(wakeup.wakeupId);
     if (this.health.state !== "ready" || task?.status !== "pending") return;
     const at = new Date().toISOString();
-    const dispatching: WakeupTask = { ...task, status: "dispatching", dispatchingAt: at, updatedAt: at };
+    let dispatching: WakeupTask = { ...task, status: "dispatching", dispatchingAt: at, updatedAt: at };
     this.save(dispatching);
     const controller = new AbortController();
-    this.submissions.set(wakeup.wakeupId, { target: wakeup.targetSessionId, controller });
+    const submission = { target: wakeup.targetSessionId, controller };
+    this.submissions.set(wakeup.wakeupId, submission);
     let result: WakeupTask;
     try {
-      await deliver(wakeup, { signal: controller.signal, assertCanSubmit: () => { controller.signal.throwIfAborted(); this.assertWritable(); } });
+      await deliver(wakeup, {
+        signal: controller.signal,
+        assertCanSubmit: () => { controller.signal.throwIfAborted(); this.assertWritable(); },
+        bindSession: sessionId => {
+          submission.target = sessionId;
+          dispatching = { ...dispatching, targetSessionId: sessionId };
+          this.save(dispatching);
+        },
+      });
       const submittedAt = new Date().toISOString();
       result = { ...dispatching, status: "submitted", submittedAt, updatedAt: submittedAt };
     } catch (error) {
@@ -251,25 +240,7 @@ export class WakeupRuntime {
     catch {
       this.unsaved.set(result.wakeupId, { ...result, status: result.status === "submitted" ? "submitted" : "unknown", unsaved: true });
     }
-    if (result.status === "submitted") {
-      this.clearEnded(result.wakeupId);
-      await this.audit(wakeup, "submitted");
-    } else if (!this.unsaved.has(result.wakeupId)) {
-      await this.audit(wakeup, "failed", { error: result.error });
-    }
-  }
-
-  private async audit(wakeup: Wakeup, event: WakeupEvent, details?: Pick<WakeupRecord, "error" | "closeReason">) {
-    try {
-      if (this.store && !this.isOwner()) return [{ code: "wakeup_audit_not_saved", message: "Wakeup ownership was lost; audit not written" }];
-      await this.sessions.append({ ...wakeup, version: 1, event, recordedAt: new Date().toISOString(), ...details }, () => {
-        if (this.store && !this.isOwner()) throw new Error("Wakeup ownership lost before audit append");
-      });
-      return undefined;
-    } catch (failure) {
-      console.error(`[pi-web] wakeup ${wakeup.wakeupId} ${event} audit could not be written`, failure);
-      return [{ code: "wakeup_audit_not_saved", message: errorText(failure) }];
-    }
+    if (result.status === "submitted") this.clearEnded(result.wakeupId);
   }
 }
 

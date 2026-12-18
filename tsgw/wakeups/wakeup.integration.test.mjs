@@ -13,10 +13,9 @@ import {
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { createWakeupHost } = await jiti.import("./host.ts");
+const { createWakeupHost, WAKEUP_NOTIFICATION_TYPE } = await jiti.import("./host.ts");
 const { createWakeupExtension, WAKEUP_TOOL_NAMES } = await jiti.import("./extension.ts");
-const { WAKEUP_META_TYPE, WAKEUP_NOTIFICATION_TYPE } = await jiti.import("./history.ts");
-const { createSessionOwnerAccess } = await jiti.import("./session-owner.ts");
+const WAKEUP_META_TYPE = "pi-web:wakeup";
 const { AgentSessionWrapper, startRpcSession, getRpcSession, getRpcStartingSessionIds } = await jiti.import("../../lib/rpc-manager.ts");
 const answer = (text = "done") => fauxAssistantMessage([fauxText(text)]);
 const call = (name, args) => fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
@@ -48,7 +47,7 @@ async function withFixture(check) {
   const access = {
     getSession: (id) => registry.get(id),
     resolvePath: async (id) => targets.get(id)?.file ?? null,
-    withSessionOwner: createSessionOwnerAccess((id) => registry.get(id), () => null),
+    createSession: () => assert.fail("an ID must never create a replacement"),
     async reopenSession(id, file) {
       reopened.push(id);
       assert.equal(file, targets.get(id).file);
@@ -139,13 +138,10 @@ test("all wakeup tools default to codemode, refuse direct calls and retain struc
       const timer = await run("schedule_wakeup", { after_seconds: 60, message: "nested reminder" });
       const pending = await run("query_wakeups", { session_id: timer.targetSessionId, armed: true });
       const cancelled = await run("cancel_wakeup", { wakeup_id: timer.wakeupId });
-      const history = await runtime.history(timer.targetSessionId);
       const queried = await run("query_wakeups", { session_id: timer.targetSessionId, wakeup_id: timer.wakeupId, armed: false });
       assert.deepEqual(pending.items.map(item => item.wakeupId), [timer.wakeupId]);
       assert.equal(pending.items[0].armed, true);
       assert.deepEqual(cancelled, timer);
-      assert.equal(history[0].status, "cancelled");
-      assert.deepEqual(history[0].events.map((event) => event.event), ["created", "cancelled"]);
       assert.deepEqual(queried.items, []);
       const rejected = await ctx.executeTool("close_wakeup", { wakeup_id: timer.wakeupId, reason: "already cancelled" });
       assert.equal(rejected.isError, true);
@@ -198,9 +194,8 @@ test("all wakeup tools default to codemode, refuse direct calls and retain struc
     assert.equal(timer.sourceSessionId, source.id);
     assert.equal(timer.targetSessionId, source.id);
     assert.ok(Date.now() < Date.parse(timer.scheduledAt), "the model finished before the timer was due");
-    assert.equal(records(source.manager)[0].data.event, "created");
+    assert.deepEqual(records(source.manager), []);
     assert.deepEqual((await invoke(source, "query_wakeups", { armed: true })).items.map(item => item.wakeupId), [timer.wakeupId]);
-    assert.equal((await f.runtime.history(source.id))[0].active, true);
     assert.equal((await invoke(source, "query_wakeups", { wakeup_id: timer.wakeupId })).items[0].wakeupId, timer.wakeupId);
     assert.deepEqual(await invoke(source, "cancel_wakeup", { wakeup_id: timer.wakeupId }), timer);
     let declared;
@@ -239,7 +234,7 @@ test("all wakeup tools default to codemode, refuse direct calls and retain struc
     assert.deepEqual(rows, removed.map(name => ({ name, listed: false, found: false, described: false, rejected: true })));
     assert.deepEqual(f.runtime.list(), []);
     assert.equal(notifications(source.manager).length, 0);
-    assert.equal((await runtime.history(target.id))[0].status, "closed");
+    assert.deepEqual(records(SessionManager.open(target.file)), []);
   });
 });
 
@@ -257,7 +252,7 @@ test("status queries are global by default and session filtering is explicit", {
   });
 });
 
-test("model-scheduled self wakeup follows the current turn and keeps metadata on the live branch", { timeout: 20_000 }, async () => {
+test("model-scheduled self wakeup follows the current turn and keeps the notification on the live branch", { timeout: 20_000 }, async () => {
   await withFixture(async (f) => {
     const source = await f.create();
     const first = f.hold(), second = f.hold();
@@ -267,7 +262,7 @@ test("model-scheduled self wakeup follows the current turn and keeps metadata on
     ]);
     const running = source.wrapper.inner.prompt("Schedule a self wakeup, then finish this turn");
     await eventually(() => first.entered);
-    await eventually(async () => (await f.runtime.history(source.id))[0]?.status === "submitted");
+    await eventually(async () => !(await f.runtime.query()).items.length);
     assert.equal(second.entered, false);
     assert.equal(source.faux.state.callCount, 2, "the wakeup must not interrupt the current answer");
     first.release();
@@ -276,10 +271,8 @@ test("model-scheduled self wakeup follows the current turn and keeps metadata on
     second.release();
     await running;
     const branchIds = new Set(source.manager.getBranch().map((entry) => entry.id));
-    for (const entry of [...records(source.manager), ...notifications(source.manager)]) {
-      assert.ok(branchIds.has(entry.id), "timer metadata and notification must not become a dead branch");
-    }
-    assert.deepEqual(records(source.manager).map((entry) => entry.data.event), ["created", "submitted"]);
+    assert.ok(branchIds.has(notifications(source.manager)[0].id));
+    assert.deepEqual(records(source.manager), []);
     assert.deepEqual(f.runtime.list(), []);
   });
 });
@@ -295,14 +288,14 @@ test("busy target queues a followUp without interruption; submitted is acceptanc
     const running = target.wrapper.inner.prompt("Finish this work before handling follow-ups");
     await eventually(() => first.entered);
     const timer = await invoke(source, "schedule_wakeup", { session_id: target.id, after_seconds: 0.05, message: "cross-session handoff" });
-    await eventually(async () => (await f.runtime.history(target.id))[0]?.status === "submitted");
+    await eventually(async () => !(await f.runtime.query()).items.length);
     assert.equal(first.entered, true);
     assert.equal(second.entered, false, "followUp must not steer or interrupt the busy turn");
     assert.equal(target.faux.state.callCount, 1);
     assert.equal(target.wrapper.inner.isStreaming, true);
     assert.equal(notifications(target.manager).length, 0, "queue acceptance is not delivery to the transcript yet");
-    assert.equal(records(source.manager).length, 0, "cross-session metadata belongs only to the target");
-    assert.equal(records(target.manager).find((entry) => entry.data.event === "created").data.sourceSessionId, source.id);
+    assert.deepEqual(records(source.manager), []);
+    assert.deepEqual(records(target.manager).map(entry => entry.data), [{ privateMarker: "NOT_MODEL_CONTEXT" }]);
     first.release();
     await eventually(() => second.entered);
     const notification = notifications(target.manager)[0];
@@ -312,7 +305,7 @@ test("busy target queues a followUp without interruption; submitted is acceptanc
     assert.equal(notification.display, true);
     assert.match(notification.content, /cross-session handoff/);
     assert.match(notification.content, /not a new message from the user/);
-    assert.equal((await f.runtime.history(target.id))[0].status, "submitted");
+    assert.deepEqual((await f.runtime.query()).items, []);
     assert.equal(target.wrapper.inner.isStreaming, true, "submitted cannot mean the gated model task completed");
     assert.ok(!JSON.stringify(requests).includes("NOT_MODEL_CONTEXT"), "custom metadata must never enter model requests");
     assert.ok(!JSON.stringify(requests).includes(WAKEUP_META_TYPE));
@@ -324,7 +317,7 @@ test("busy target queues a followUp without interruption; submitted is acceptanc
   });
 });
 
-test("idle and closed ordinary forks receive custom_message; subagent metadata refuses scheduling and reopen", { timeout: 20_000 }, async () => {
+test("idle and closed ordinary forks receive custom_message", { timeout: 20_000 }, async () => {
   await withFixture(async (f) => {
     const source = await f.create();
     for (const closed of [false, true]) {
@@ -338,7 +331,7 @@ test("idle and closed ordinary forks receive custom_message; subagent metadata r
       target.faux.setResponses([gate.response]);
       const when = closed ? { at: new Date(Date.now() + 40).toISOString() } : { after_seconds: 0.03 };
       const timer = await f.runtime.schedule(source.id, { session_id: target.id, ...when, message: "wake the ordinary fork" });
-      await eventually(async () => gate.entered && (await f.runtime.history(target.id))[0]?.status === "submitted");
+      await eventually(async () => gate.entered && !(await f.runtime.query()).items.length);
       const manager = target.wrapper.inner.sessionManager;
       assert.equal(notifications(manager)[0].details.wakeupId, timer.wakeupId);
       assert.equal(target.wrapper.inner.isStreaming, true, "idle admission must not wait for model completion");
@@ -347,26 +340,13 @@ test("idle and closed ordinary forks receive custom_message; subagent metadata r
       await eventually(() => !target.wrapper.inner.isStreaming);
       assert.equal(JSON.parse((await readFile(target.file, "utf8")).trim().split("\n").find((line) => JSON.parse(line).type === "custom_message")).customType, WAKEUP_NOTIFICATION_TYPE);
     }
-    const child = await f.create({ live: false });
-    child.manager.appendCustomEntry("pi-web:subagent", {}); // Presence is sufficient; no parentSession header needed.
-    const before = await readFile(child.file);
-    await assert.rejects(f.runtime.schedule(source.id, { session_id: child.id, after_seconds: 0.01, message: "forbidden" }), /subagent/i);
-    assert.deepEqual(await readFile(child.file), before);
-    assert.ok(!f.reopened.includes(child.id));
-    // Re-check at delivery too: a pending target that later acquires subagent metadata must not reopen.
-    const changed = await f.create({ live: false });
-    await f.runtime.schedule(source.id, { session_id: changed.id, after_seconds: 0.03, message: "now forbidden" });
-    SessionManager.open(changed.file).appendCustomEntry("pi-web:subagent", {});
-    await eventually(() => f.runtime.list().length === 0);
-    await delay(80);
-    assert.ok(!f.reopened.includes(changed.id));
-    assert.equal(notifications(SessionManager.open(changed.file)).length, 0);
   });
 });
 
-test("cancel and runtime rebuild never replay timers; history reads preserve bytes/mtime and never start targets", { timeout: 20_000 }, async () => {
+test("cancel and runtime rebuild never replay timers; scheduling and cancellation preserve bytes/mtime and never start targets", { timeout: 20_000 }, async () => {
   await withFixture(async (f) => {
     const source = await f.create(), target = await f.create({ live: false });
+    const before = await readFile(target.file), mtime = (await stat(target.file)).mtimeMs;
     const cancelled = await f.runtime.schedule(source.id, { session_id: target.id, after_seconds: 0.05, message: "cancel me" });
     await f.runtime.cancel(cancelled.wakeupId);
     await delay(100); // Verify cancellation on the original runtime, not hidden by disposing it.
@@ -374,18 +354,13 @@ test("cancel and runtime rebuild never replay timers; history reads preserve byt
     assert.equal(target.faux.state.callCount, 0);
     assert.deepEqual(f.runtime.list(), []);
     await f.runtime.schedule(source.id, { session_id: target.id, after_seconds: 0.15, message: "lost on restart" });
-    const before = await readFile(target.file), mtime = (await stat(target.file)).mtimeMs;
-    const fromHistory = await f.runtime.history(target.id);
-    assert.deepEqual(fromHistory.map((item) => [item.status, item.active]), [["cancelled", false], ["created", true]]);
     assert.deepEqual(await readFile(target.file), before);
     assert.equal((await stat(target.file)).mtimeMs, mtime);
     assert.deepEqual(f.reopened, []);
     const rebuilt = f.restart();
     assert.deepEqual(rebuilt.list(), []);
-    const history = await rebuilt.history(target.id);
-    assert.deepEqual(history.map((item) => [item.status, item.active]), [["cancelled", false], ["inactive", false]]);
     await delay(220);
-    assert.deepEqual(await rebuilt.history(target.id), history);
+    assert.deepEqual((await rebuilt.query()).items, []);
     assert.deepEqual(await readFile(target.file), before);
     assert.equal((await stat(target.file)).mtimeMs, mtime);
     assert.deepEqual(f.reopened, []);
@@ -400,8 +375,7 @@ test("deleted target is never recreated or reopened when its timer fires", { tim
     const source = await f.create(), target = await f.create({ live: false });
     await f.runtime.schedule(source.id, { session_id: target.id, after_seconds: 0.04, message: "do not recreate" });
     await rm(target.file);
-    await eventually(() => f.runtime.list().length === 0);
-    await delay(50); // Let delivery's failed-history append settle too (the deleted file cannot record it).
+    await eventually(async () => (await f.runtime.query()).items[0]?.status === "delivery_failed");
     assert.equal(existsSync(target.file), false);
     assert.deepEqual(f.reopened, []);
     assert.equal(target.faux.state.callCount, 0);
@@ -438,7 +412,7 @@ test("wakeups and ordinary prompts share real wrapper admission, not an entire m
     assert.equal(ordinaryAccepted, false, "ordinary send must join the same admission queue");
     connection.release();
     await eventually(async () => model.entered && ordinaryAccepted
-      && (await f.runtime.history(target.id)).every((item) => item.status === "submitted"));
+      && !(await f.runtime.query()).items.length);
     assert.equal(maxActive, 1);
     assert.equal(preparations, 1, "streaming follow-ups reuse the ready MCP host");
     assert.equal(target.faux.state.callCount, 1, "all admissions finish while the first model response is still held");
@@ -477,7 +451,6 @@ test("deletion after a valid snapshot is rejected by real strict start before op
     assert.deepEqual(getRpcStartingSessionIds(), starting);
     assert.equal(existsSync(target.file), false);
     assert.equal(target.faux.state.callCount, 0);
-    await delay(30); // Allow the non-recreating failed-history append to settle.
   });
 });
 
@@ -486,9 +459,8 @@ test("host rejects a reopened wrapper whose actual session ID differs from the t
     const target = await f.create({ live: false }), wrong = await f.create();
     f.access.reopenSession = async () => wrong.wrapper;
     await f.runtime.schedule(target.id, { after_seconds: 0.03, message: "must not reach the wrong session" });
-    await eventually(async () => (await f.runtime.history(target.id))[0]?.status === "failed");
-    const history = await f.runtime.history(target.id);
-    assert.match(history[0].events.at(-1).error, /id|match/i);
+    await eventually(async () => (await f.runtime.query()).items[0]?.status === "delivery_failed");
+    assert.match((await f.runtime.query()).items[0].error, /id|match/i);
     assert.equal(notifications(wrong.manager).length, 0);
     assert.equal(wrong.faux.state.callCount, 0);
     assert.equal(target.faux.state.callCount, 0);

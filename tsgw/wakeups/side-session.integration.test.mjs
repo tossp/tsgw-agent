@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import net from "node:net";
 import { join } from "node:path";
@@ -16,10 +16,8 @@ const { startRpcSession, getRpcSession } = await jiti.import("../../lib/rpc-mana
 const { createSideSession } = await jiti.import("../../lib/session-fork.ts");
 const { SIDE_TOOL_POLICY_EXTENSION_NAME } = await jiti.import("../../lib/side-tool-policy.ts");
 const { createWebPushNotifier } = await jiti.import("../../lib/web-push.ts");
-const { createWakeupHost } = await jiti.import("./host.ts");
-const { createSessionOwnerAccess } = await jiti.import("./session-owner.ts");
+const { createWakeupHost, WAKEUP_NOTIFICATION_TYPE } = await jiti.import("./host.ts");
 const { WAKEUP_TOOL_NAMES } = await jiti.import("./extension.ts");
-const { WAKEUP_NOTIFICATION_TYPE } = await jiti.import("./history.ts");
 const answer = (text = "done") => fauxAssistantMessage([fauxText(text)]);
 const call = (name, args) => fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 const runtimeKey = Symbol.for("pi-web.wakeupRuntime");
@@ -39,7 +37,8 @@ async function withFixture(t, check) {
   assert.equal(Sentry.getClient(), undefined, "no CAT client/transport may be initialized");
   const dir = await mkdtemp(join(tmpdir(), "pi-web-side-wakeup-"));
   const agentDir = join(dir, "agent"), cwd = join(dir, "project"), sessionDir = join(dir, "sessions");
-  await mkdir(agentDir, { recursive: true });
+  await mkdir(join(agentDir, "agents"), { recursive: true });
+  await writeFile(join(agentDir, "agents/settings.json"), JSON.stringify({ builtInEnabled: true }));
   await mkdir(cwd, { recursive: true });
   const network = t.mock.method(net.Socket.prototype, "connect", () => { throw new Error("offline integration: network forbidden"); });
   const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("offline integration: fetch forbidden"); });
@@ -78,7 +77,6 @@ async function withFixture(t, check) {
   const runtime = createWakeupHost({
     getSession: getRpcSession,
     resolvePath: async (id) => paths.get(id) ?? null,
-    withSessionOwner: createSessionOwnerAccess(getRpcSession, () => null),
     reopenSession: async (id, file) => {
       reopened.push(id);
       if (beforeReopen) await beforeReopen(id, file);
@@ -102,7 +100,7 @@ async function withFixture(t, check) {
       paths.set(copy.sessionId, copy.path);
       return { ...copy, wrapper: await open(copy.sessionId, copy.path) };
     };
-    await check({ source, side, faux, runtime, paths, pushes, reopened, reopenErrors, sessionDir,
+    await check({ source, side, wrappers, faux, runtime, paths, pushes, reopened, reopenErrors, sessionDir,
       deleteAtReopen: (callback) => { beforeReopen = callback; } });
   } finally {
     runtime.dispose();
@@ -119,47 +117,40 @@ async function withFixture(t, check) {
 }
 
 function assertRestricted(wrapper) {
-  assert.ok(wrapper.inner.systemPrompt.includes("tsgw-session-wakeup"), "the skill must not add a new loading restriction or bypass the tool allow-list");
-  assert.deepEqual(wrapper.inner.getAllTools().map((tool) => tool.name).sort(), ["bash", "edit", "read", "write"]);
+  assert.deepEqual(wrapper.inner.getAllTools().map((tool) => tool.name).sort(), ["bash", "edit", "read", "schedule_wakeup", "write"]);
   const policy = wrapper.inner.resourceLoader.getExtensions().extensions
     .find((extension) => extension.path.includes(SIDE_TOOL_POLICY_EXTENSION_NAME));
   assert.ok(policy, "the side chat registers its tool policy");
   const toolCall = policy.handlers.get("tool_call")[0];
   for (const toolName of ["edit", "write"]) assert.equal(toolCall({ toolName, input: {} }).block, true);
-  for (const toolName of ["bash", "read"]) assert.equal(toolCall({ toolName, input: {} }), undefined);
-  for (const name of WAKEUP_TOOL_NAMES) {
-    assert.equal(wrapper.inner.getActiveToolNames().includes(name), false, name);
-    assert.equal(wrapper.inner.getCallableToolNames().includes(name), false, name);
-  }
+  for (const toolName of ["bash", "read", "schedule_wakeup"]) assert.equal(toolCall({ toolName, input: {} }), undefined);
+  assertScheduleOnly(wrapper);
 }
 
-async function rejectWakeupCalls(f, wrapper) {
-  const args = [{ after_seconds: 60, message: "must not schedule" }, {}, { wakeup_id: "missing" }, { wakeup_id: "missing", reason: "verified" }, { wakeup_id: "missing" }];
-  f.faux.setResponses([
-    (context) => {
-      const declared = getCurrentTools(context.messages).map((tool) => tool.name);
-      for (const name of WAKEUP_TOOL_NAMES) assert.equal(declared.includes(name), false, name);
-      return fauxAssistantMessage(WAKEUP_TOOL_NAMES.map((name, i) => fauxToolCall(name, args[i])), { stopReason: "toolUse" });
-    }, answer("unavailable tools refused"),
-  ]);
-  const previous = wrapper.inner.agent.state.messages.length;
-  await wrapper.inner.prompt("Try the unavailable wakeup tools");
-  const results = wrapper.inner.agent.state.messages.slice(previous).filter((message) => message.role === "toolResult");
-  assert.equal(results.length, WAKEUP_TOOL_NAMES.length);
-  assert.deepEqual(results.map((result) => result.toolName).sort(), [...WAKEUP_TOOL_NAMES].sort());
-  for (const result of results) {
-    assert.equal(result.isError, true, result.toolName);
-    assert.match(JSON.stringify(result.content), /not found|unknown|not available/i);
-  }
-  assert.deepEqual(f.runtime.list(), []);
-  assertRestricted(wrapper);
+function assertScheduleOnly(wrapper) {
+  assert.deepEqual(WAKEUP_TOOL_NAMES.filter(name => wrapper.inner.getCallableToolNames().includes(name)), ["schedule_wakeup"]);
+}
+
+async function scheduleBack(f, wrapper) {
+  const parameters = { session_id: f.source.sessionId, after_seconds: 0.1, message: "back to parent" };
+  f.faux.setResponses([context => {
+    const declared = getCurrentTools(context.messages).map(tool => tool.name);
+    assert.deepEqual(WAKEUP_TOOL_NAMES.filter(name => declared.includes(name)), ["schedule_wakeup"]);
+    return call("schedule_wakeup", parameters);
+  }, answer("scheduled"), answer("parent received")]);
+  await wrapper.inner.prompt("Send the handoff to the parent");
+  const result = wrapper.inner.agent.state.messages.findLast(item => item.role === "toolResult" && item.toolName === "schedule_wakeup");
+  assert.equal(result?.isError, false, JSON.stringify(result));
+  await eventually(() => f.source.inner.sessionManager.getEntries().some(entry => entry.customType === WAKEUP_NOTIFICATION_TYPE
+    && entry.details.sourceSessionId === wrapper.sessionId && entry.content.includes(parameters.message)));
+  await eventually(() => !f.source.isRunning());
 }
 
 async function scheduleFromModel(f, targetId, message) {
   const args = { session_id: targetId, after_seconds: 0.15, message };
   f.faux.setResponses([call("codemode", { code: `return await tools.schedule_wakeup(${JSON.stringify(args)});` }), answer("scheduled"), answer("side received handoff")]);
   const before = f.source.inner.agent.state.messages.length;
-  await f.source.inner.prompt("Schedule the handoff to the existing side chat");
+  await f.source.inner.prompt("Schedule the handoff to the existing session");
   const result = f.source.inner.agent.state.messages.slice(before).find((item) => item.role === "toolResult" && item.toolName === "codemode");
   assert.equal(result?.isError, false, JSON.stringify(result));
   const timer = JSON.parse(result.content.map((block) => block.text ?? "").join("").split("Output:\n")[1]);
@@ -169,7 +160,7 @@ async function scheduleFromModel(f, targetId, message) {
 }
 
 async function delivered(f, target, timer, message) {
-  await eventually(async () => (await f.runtime.history(target.sessionId)).find((item) => item.wakeupId === timer.wakeupId)?.events.some(event => event.event === "submitted"));
+  await eventually(async () => !(await f.runtime.query({ wakeup_id: timer.wakeupId })).items.length);
   const wrapper = getRpcSession(target.sessionId);
   await eventually(() => !wrapper.isRunning());
   const notification = wrapper.inner.sessionManager.getEntries().find((entry) => entry.type === "custom_message"
@@ -178,16 +169,16 @@ async function delivered(f, target, timer, message) {
   assert.ok(notification.content.includes(message));
   assert.ok(wrapper.inner.agent.state.messages.some((item) => item.role === "assistant"
     && item.content.some((block) => block.text === "side received handoff")));
-  assertRestricted(wrapper);
+  assertScheduleOnly(wrapper);
   return wrapper;
 }
 
-test("ordinary model can target live and reclaimed sides; strict reopen preserves denied wakeup tools and silent completion", { timeout: 25_000 }, async (t) => {
+test("side chats can send and receive wakeups with management tools still excluded", { timeout: 25_000 }, async (t) => {
   await withFixture(t, async (f) => {
     const target = await f.side();
     for (const name of WAKEUP_TOOL_NAMES) assert.ok(f.source.inner.getCallableToolNames().includes(name), name);
     assertRestricted(target.wrapper);
-    await rejectWakeupCalls(f, target.wrapper);
+    await scheduleBack(f, target.wrapper);
     const first = await scheduleFromModel(f, target.sessionId, "live-side handoff");
     const live = await delivered(f, target, first, "live-side handoff");
     assert.equal(live, target.wrapper);
@@ -196,14 +187,36 @@ test("ordinary model can target live and reclaimed sides; strict reopen preserve
     assert.equal(getRpcSession(target.sessionId), undefined);
     const second = await scheduleFromModel(f, target.sessionId, "reopened-side handoff");
     const reopened = await delivered(f, target, second, "reopened-side handoff");
+    await eventually(() => f.pushes.filter((push) => push.tag === `pi-session-complete:${f.source.sessionId}`).length === 3);
     assert.notEqual(reopened, live);
     assert.deepEqual(f.reopened, [target.sessionId]);
-    await rejectWakeupCalls(f, reopened);
-    await eventually(() => f.pushes.filter((push) => push.tag === `pi-session-complete:${f.source.sessionId}`).length === 2);
+    assertRestricted(reopened);
     assert.equal(f.pushes.some((push) => push.tag === `pi-session-complete:${target.sessionId}`), false,
       "settled side turns, including wakeups after reopen, must not notify completion");
-    const history = await f.runtime.history(target.sessionId);
-    assert.deepEqual(history.map(item => item.events.map(event => event.event)), [["created", "submitted"], ["created", "submitted"]]);
+    assert.equal(reopened.inner.sessionManager.getEntries().some(entry => entry.customType === "pi-web:wakeup"), false);
+  });
+});
+
+test("a real subagent can schedule a wakeup and receive one after reopening with its context", { timeout: 25_000 }, async t => {
+  await withFixture(t, async f => {
+    const parent = f.source.inner;
+    const agent = parent.getToolDefinition("Agent");
+    f.faux.setResponses([answer("delegated response")]);
+    const spawned = await agent.execute("spawn", { prompt: "Remember child context", description: "test child", subagent_type: "explore" },
+      undefined, undefined, parent.extensionRunner.createContext());
+    const id = spawned.details?.sessionId;
+    assert.ok(id, JSON.stringify(spawned.content));
+    const child = getRpcSession(id);
+    f.wrappers.add(child);
+    f.paths.set(id, child.sessionFile);
+    assertScheduleOnly(child);
+    await scheduleBack(f, child);
+    await child.shutdown();
+    const timer = await scheduleFromModel(f, id, "continue child");
+    const reopened = await delivered(f, { sessionId: id }, timer, "continue child");
+    assert.deepEqual(f.reopened, [id]);
+    assert.ok(JSON.stringify(reopened.inner.agent.state.messages).includes("delegated response"));
+    assert.equal(reopened.inner.getActiveToolNames().includes("write"), false);
   });
 });
 
@@ -227,7 +240,7 @@ test("deleted side is never recreated, including deletion after host snapshot be
         await eventually(() => f.reopenErrors.length === 1);
         assert.match(f.reopenErrors[0].message, /Existing session not found or ID changed|ENOENT/);
       }
-      await delay(80); // Let the unrecordable failed-history append settle too.
+      await eventually(async () => (await f.runtime.query({ wakeup_id: timer.wakeupId })).items[0]?.status === "delivery_failed");
       assert.equal(existsSync(target.path), false);
       assert.equal(getRpcSession(target.sessionId), undefined);
       assert.equal(f.reopened.length, previousReopens + Number(race));

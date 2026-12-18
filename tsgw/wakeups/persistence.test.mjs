@@ -18,7 +18,7 @@ function fixture(t, options = {}) {
   t.mock.method(console, "error", () => {});
   const directory = mkdtempSync(join(tmpdir(), "wakeup-runtime-state-"));
   const stateFile = join(directory, "state.json");
-  const audit = [], calls = [], runtimes = [];
+  const calls = [], runtimes = [];
   let failWrite = false, targetExists = true, lost;
   const stateStore = new WakeupStore(stateFile, { write(file, contents) {
     if (failWrite) throw new Error("injected state write failure");
@@ -29,12 +29,7 @@ function fixture(t, options = {}) {
       if (!targetExists) throw new Error("target deleted");
       return { cwd: "/isolated/project" };
     },
-    async append(value) {
-      if (options.failAudit) throw new Error("injected audit failure");
-      audit.push(value);
-    },
-    async read() { return []; },
-    ...(options.create ? { create: options.create } : {}),
+    projectDirectory: cwd => cwd,
   };
   const restart = () => {
     runtimes.at(-1)?.dispose();
@@ -55,7 +50,7 @@ function fixture(t, options = {}) {
   };
   t.after(() => { for (const runtime of runtimes) runtime.dispose(); rmSync(directory, { recursive: true, force: true }); });
   return {
-    stateFile, stateStore, restart, calls, audit, lose: () => lost(),
+    stateFile, stateStore, restart, calls, lose: () => lost(),
     failWrites: () => { failWrite = true; }, deleteTarget: () => { targetExists = false; },
     get runtime() { return runtimes.at(-1); },
     schedule: input => runtimes.at(-1).schedule("source", { after_seconds: 60, message: "handoff", ...input }),
@@ -77,7 +72,6 @@ test("pending state survives restart and an overdue task is submitted only once"
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0].wakeupId, task.wakeupId);
   assert.deepEqual(f.state().tasks, []);
-  assert.deepEqual(f.audit.map(item => item.event), ["created", "submitted"]);
   await f.restart().ready();
   await f.tick(120_000);
   assert.equal(f.calls.length, 1);
@@ -105,7 +99,7 @@ test("a target deleted before a restored pending task fires stays deleted", asyn
   await f.tick(60_000);
   assert.equal(f.calls.length, 0);
   assert.equal(f.state().tasks[0].status, "delivery_failed");
-  assert.equal(f.audit.at(-1).event, "failed");
+  assert.match(f.state().tasks[0].error, /target deleted/);
   await f.restart().ready();
   await f.tick(60_000);
   assert.equal(f.calls.length, 0);
@@ -171,7 +165,6 @@ test("accepted delivery whose state write fails stays accepted in memory, never 
   assert.equal(query.items[0].status, "submitted");
   assert.equal(query.items[0].unsaved, true);
   assert.equal(f.state().tasks[0].status, "dispatching");
-  assert.equal(f.audit.some(event => event.event === "failed"), false);
   await f.tick(120_000);
   assert.equal(accepted, 1);
 });
@@ -189,18 +182,7 @@ test("failed cancellation save leaves durable pending but pauses its timer", asy
   assert.equal(f.state().tasks[0].status, "pending");
 });
 
-test("audit failures do not undo a durable schedule or cancellation", async t => {
-  const f = fixture(t, { failAudit: true });
-  f.restart();
-  const task = await f.schedule();
-  assert.equal(task.diagnostics[0].code, "wakeup_audit_not_saved");
-  const cancelled = await f.runtime.cancel(task.wakeupId);
-  assert.equal(cancelled.diagnostics[0].code, "wakeup_audit_not_saved");
-  assert.deepEqual(f.state().tasks, []);
-  assert.equal((await f.runtime.query()).health.state, "ready");
-});
-
-test("accepted deliveries leave no active work or later Stop audit, even in a burst", async t => {
+test("accepted deliveries leave no active work after Stop, even in a burst", async t => {
   const f = fixture(t);
   f.restart();
   for (let i = 0; i < 84; i++) await f.schedule();
@@ -209,8 +191,6 @@ test("accepted deliveries leave no active work or later Stop audit, even in a bu
   assert.equal(f.calls.length, 84);
   assert.deepEqual(f.state().tasks, []);
   assert.deepEqual((await f.runtime.query()).items, []);
-  assert.equal(f.audit.length, 168);
-  assert.equal(f.audit.filter(item => item.event === "submitted").length, 84);
 });
 
 test("ownership loss after preparation blocks the unsent host operation", async t => {
@@ -238,20 +218,24 @@ test("ownership loss after preparation blocks the unsent host operation", async 
   assert.equal(f.state().tasks[0].status, "dispatching");
 });
 
-test("new session created before failed scheduling is returned as partial effect", async t => {
-  let created = 0;
-  const f = fixture(t, { create: async () => { created++; return { sessionId: "new-target", cwd: "/isolated/new-project" }; } });
+test("project handoff persists the new session ID before sending and never recreates it after interruption", async t => {
+  const f = fixture(t, { deliver: async (task, context) => {
+    assert.equal(task.title, "Later");
+    context.bindSession("new-target");
+    f.runtime.dispose();
+    context.assertCanSubmit();
+  } });
   f.restart();
-  await f.runtime.ready();
-  f.failWrites();
-  await assert.rejects(f.schedule({ cwd: "/isolated/new-project", title: "Later" }), error => {
-    assert.equal(error.details.code, "session_created_wakeup_not_scheduled");
-    assert.equal(error.details.targetSessionId, "new-target");
-    assert.equal(error.details.scheduled, false);
-    return true;
-  });
-  assert.equal(created, 1);
-  assert.deepEqual(f.runtime.list(), []);
+  const pending = await f.schedule({ cwd: "/isolated/new-project", title: "Later" });
+  assert.equal(pending.targetSessionId, undefined);
+  assert.equal(pending.newSession, true);
+  await f.restart().ready();
+  await f.tick(60_000);
+  assert.equal(f.state().tasks[0].targetSessionId, "new-target");
+  await f.restart().ready();
+  await f.tick(60_000);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.state().tasks[0].status, "unknown");
 });
 
 test("queries remain available while scheduler initialization waits for ownership", async t => {
@@ -282,7 +266,7 @@ async function interruptedDispatch(f) {
   return task;
 }
 
-test("closing investigated uncertainty automatically clears the record and preserves audit across restart", async t => {
+test("closing investigated uncertainty clears the record across restart", async t => {
   const f = fixture(t);
   const task = await interruptedDispatch(f);
   const at = new Date().toISOString();
@@ -291,16 +275,11 @@ test("closing investigated uncertainty automatically clears the record and prese
   assert.deepEqual(closed, { wakeupId: task.wakeupId, status: "closed", closedAt: at, closeReason: reason });
   f.runtime.stopSession(task.targetSessionId);
   assert.deepEqual((await f.runtime.query({ wakeup_id: task.wakeupId, status: "closed" })).items, []);
-  const item = f.audit.at(-1);
-  assert.match(item.error, /restarted after dispatch/);
-  assert.equal(item.event, "closed");
-  assert.equal(item.closeReason, reason);
   await f.restart().ready();
   await f.tick(60_000);
   assert.deepEqual((await f.runtime.query({ wakeup_id: task.wakeupId })).items, []);
   assert.equal(f.calls.length, 0);
   assert.deepEqual(f.runtime.list(), []);
-  assert.equal(f.audit.at(-1), item);
 });
 
 test("close rejects missing IDs, blank reasons and non-unknown states without modifying disk", async t => {
@@ -327,16 +306,6 @@ test("failed close persistence retains unknown state and pauses scheduling", asy
   assert.equal(query.items[0].status, "unknown");
   assert.equal(query.items[0].closedAt, undefined);
   assert.equal(readFileSync(f.stateFile, "utf8"), before);
-});
-
-test("close retains its durable result when the audit mirror fails", async t => {
-  const f = fixture(t, { failAudit: true });
-  const task = await interruptedDispatch(f);
-  const result = await f.runtime.close(task.wakeupId, "verified despite unavailable audit");
-  assert.equal(result.status, "closed");
-  assert.equal(result.diagnostics[0].code, "wakeup_audit_not_saved");
-  await f.restart().ready();
-  assert.deepEqual((await f.runtime.query({ wakeup_id: task.wakeupId })).items, []);
 });
 
 test("read-only instance can inspect durable tasks but refuses scheduling and cancellation", async t => {

@@ -8,12 +8,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { uuidv7 } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { alias: { "@": fileURLToPath(new URL("../../", import.meta.url)) } });
 const { WakeupStore } = await jiti.import("./store.ts");
-const { createWakeupSession } = await jiti.import("./new-session.ts");
 const { getWakeupStateFile, peekWakeupRuntime } = await jiti.import("./host.ts");
 const { registerNodeInstrumentation } = await jiti.import("../../instrumentation-node.ts");
 const runtimeKey = Symbol.for("pi-web.wakeupRuntime");
@@ -31,7 +30,9 @@ test("Node instrumentation restores pending without a browser request, session s
   const previousDir = process.env.PI_CODING_AGENT_DIR, previousRuntime = globalThis[runtimeKey];
   process.env.PI_CODING_AGENT_DIR = agentDir;
   delete globalThis[runtimeKey];
-  const target = createWakeupSession(cwd, "startup target");
+  const manager = SessionManager.create(cwd);
+  manager.appendMessage({ role: "user", content: "startup target", timestamp: Date.now() });
+  const target = { sessionId: manager.getSessionId(), file: manager.getSessionFile() };
   const stateFile = getWakeupStateFile();
   const at = new Date().toISOString();
   const task = {

@@ -3,7 +3,7 @@ import { createAgentSessionServices, createEventBus, getAgentDir, initTheme, Ses
 import { randomUUID } from "crypto";
 import { existsSync } from "fs";
 import { createTracingAgentSessionFromServices } from "../tsgw/agent-tracing";
-import { createSessionOwnerAccess, createWakeupExtension, getWakeupRuntime } from "../tsgw/wakeups/server";
+import { createWakeupExtension, getWakeupRuntime } from "../tsgw/wakeups/server";
 import { createSessionManagementExtension } from "../tsgw/session-management";
 import { llamaCppExtension } from "./pi-sdk-internals";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
@@ -167,6 +167,7 @@ const SUBAGENT_CONTROLLER = createSubagentController({
     })).session,
   resolveSessionPath,
   invalidateSessionList: invalidateSessionListCache,
+  wakeupExtension: () => createWakeupExtension(initializeWakeups(), true),
   isBuiltInSubagentsEnabled,
 });
 
@@ -186,7 +187,7 @@ export function initializeWakeups() {
   return getWakeupRuntime({
     getSession: getRpcSession,
     reopenSession: async (id, file) => (await startRpcSession(id, file, undefined, { requireExistingSession: true })).session,
-    withSessionOwner: createSessionOwnerAccess(getRpcSession, id => getLocks().get(id) ?? closingRpcSessionWait(id)),
+    createSession: async cwd => (await startRpcSession(`__new__${randomUUID()}`, "", cwd)).session,
   });
 }
 
@@ -847,13 +848,9 @@ export async function startRpcSession(
     const settingsManager = SettingsManager.create(sessionCwd, agentDir, {
       projectTrusted: getProjectTrustStatus(sessionCwd, agentDir).trusted,
     });
-    // A side chat's allow-list is its parent's full tool list, so its request
-    // matches the parent's and reuses the parent's prompt cache; what it may
-    // run is cut to SIDE_TOOLS by the side tool policy extension below. Left
-    // unset when the parent recorded no tools (older transcripts): pi's
-    // default loadout then, which is what the parent ran.
+    // Side chats inherit the recorded tools and can also schedule a handoff without Code mode.
     if (sideChatTools && selectedToolNames !== undefined && selectedToolNames.length > 0) {
-      toolsOption = resolveShellTools(selectedToolNames, settingsManager.getDefaultTools());
+      toolsOption = resolveShellTools([...selectedToolNames, "schedule_wakeup"], settingsManager.getDefaultTools());
     }
     // Chat-only sessions and subagents that replace Pi's prompt send an exact
     // system prompt. The prompt is resolved at prompt time through this inline
@@ -895,6 +892,7 @@ export async function startRpcSession(
     const subagentExtensionFactories = [
       // A shared runtime has the provider already, from the parent's own load.
       ...(parentModelRuntime ? [] : [llamaCppExtension]),
+      ...(subagentResources && !chatOnly ? [createWakeupExtension(initializeWakeups(), true)] : []),
       ...(subagentCodemode ? [subagentCodemode] : []),
       ...(subagentMcp && subagentResources
         ? [...subagentMcp.extensions, createSubagentMcpPolicyExtension(() => subagentResources)]
@@ -930,7 +928,7 @@ export async function startRpcSession(
               llamaCppExtension,
               ...(builtins?.extensions ?? sideBuiltins),
               createReadOnlyMcpPolicyExtension(),
-              createWakeupExtension(initializeWakeups()),
+              createWakeupExtension(initializeWakeups(), sideChatTools),
               createSessionManagementExtension(),
               ...(sideChatTools
                 ? [createSideChatToolPolicyExtension(resolveShellTools(
@@ -1050,7 +1048,7 @@ export async function startRpcSession(
       ...(initial?.thinkingLevel ? { thinkingLevel: initial.thinkingLevel } : {}),
       ...(scope.scopedModels.length > 0 ? { scopedModels: [...scope.scopedModels] } : {}),
       ...(subagentResources
-        ? subagentToolOptions(subagentResources)
+        ? subagentToolOptions(chatOnly ? subagentResources : { ...subagentResources, tools: [...subagentResources.tools, "schedule_wakeup"] })
         : toolsOption !== undefined ? { tools: toolsOption } : {}),
     });
 

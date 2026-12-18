@@ -24,8 +24,6 @@ async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), "pi-web-wakeup-skill-"));
   const runtime = new WakeupRuntime({
     assertTarget: async () => assert.fail("skill discovery must not schedule timers"),
-    append: async () => assert.fail("skill discovery must not write wakeup history"),
-    read: async () => [],
   }, async () => assert.fail("skill discovery must not deliver notifications"));
   const faux = fauxProvider({ models: [{ id: "skill-fixture" }] });
   const modelRuntime = await ModelRuntime.create({

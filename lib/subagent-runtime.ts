@@ -5,6 +5,7 @@ import {
   initTheme,
   SessionManager,
   SettingsManager,
+  type InlineExtension,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { createTracingAgentSessionFromServices } from "../tsgw/agent-tracing";
@@ -78,6 +79,7 @@ export interface SubagentRuntimeDependencies {
   resolveSessionPath(sessionId: string): Promise<string | null>;
   invalidateSessionList(): void;
   isBuiltInSubagentsEnabled?(): boolean;
+  wakeupExtension?(): InlineExtension;
 }
 
 export interface SubagentController {
@@ -834,7 +836,9 @@ export function createSubagentController(
             codemode: codemodeEnabled,
           })
         : undefined;
+      const wakeup = !chatOnly && dependencies.wakeupExtension?.();
       const extensionFactories = [
+        ...(wakeup ? [wakeup] : []),
         ...(codemodeExtension ? [codemodeExtension] : []),
         ...(mcp ? [...mcp.extensions, createSubagentMcpPolicyExtension(() => mcpScope)] : []),
         ...(skillsBinding.loaderOptions.extensionFactories ?? []),
@@ -929,7 +933,7 @@ export function createSubagentController(
         sessionManager,
         model: (callModel ?? profileModel)?.model ?? parentModel,
         ...(thinking ? { thinkingLevel: thinking as ThinkingLevel } : {}),
-        ...subagentToolOptions({ tools: activeTools, allExtensionTools, mcp: mcpEnabled }),
+        ...subagentToolOptions({ tools: wakeup ? [...activeTools, "schedule_wakeup"] : activeTools, allExtensionTools, mcp: mcpEnabled }),
       });
       persistChildSession(sessionManager);
       skillsBinding.setActiveToolsGetter(() => inner.getActiveToolNames());

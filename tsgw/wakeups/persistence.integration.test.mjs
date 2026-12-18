@@ -15,11 +15,8 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
 const { AgentSessionWrapper } = await jiti.import("../../lib/rpc-manager.ts");
-const { createWakeupHost, getWakeupStateFile } = await jiti.import("./host.ts");
+const { createWakeupHost, WAKEUP_NOTIFICATION_TYPE, getWakeupStateFile } = await jiti.import("./host.ts");
 const { createWakeupExtension } = await jiti.import("./extension.ts");
-const { createSessionOwnerAccess } = await jiti.import("./session-owner.ts");
-const { resolveSessionPath } = await jiti.import("../../lib/session-reader.ts");
-const { WAKEUP_NOTIFICATION_TYPE } = await jiti.import("./history.ts");
 const runtimeKey = Symbol.for("pi-web.wakeupRuntime");
 const answer = text => fauxAssistantMessage([fauxText(text)]);
 
@@ -52,12 +49,12 @@ async function fixture(t) {
   source.appendMessage({ role: "user", content: [{ type: "text", text: "Source-only context" }], timestamp: Date.now() });
   const sourceId = source.getSessionId(), sourceFile = source.getSessionFile();
   const getSession = id => { const wrapper = registry.get(id); return wrapper?.isAlive() ? wrapper : undefined; };
-  const open = async (id, file) => {
+  const open = async (id, file, cwd) => {
     modelInitializations++;
     const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
     modelRuntime.registerNativeProvider(faux.provider);
-    const manager = SessionManager.open(file);
-    assert.equal(manager.getSessionId(), id);
+    const manager = file ? SessionManager.open(file) : SessionManager.create(cwd);
+    if (file) assert.equal(manager.getSessionId(), id);
     const services = await createAgentSessionServices({
       cwd: manager.getCwd(), agentDir, modelRuntime, settingsManager: SettingsManager.inMemory({ defaultTools: ["+codemode"] }),
       resourceLoaderOptions: {
@@ -69,14 +66,14 @@ async function fixture(t) {
     });
     const { session: inner } = await createAgentSessionFromServices({ services, sessionManager: manager, model: faux.getModel("persistent-wakeup-fixture") });
     const wrapper = new AgentSessionWrapper(inner);
-    registry.set(id, wrapper);
+    registry.set(inner.sessionId, wrapper);
     wrappers.add(wrapper);
     wrapper.start();
     wrapper.beginExtensionBinding();
     await wrapper.waitUntilReady();
     return wrapper;
   };
-  const access = { getSession, reopenSession: open, withSessionOwner: createSessionOwnerAccess(getSession, () => null) };
+  const access = { getSession, reopenSession: open, createSession: cwd => open(undefined, undefined, cwd) };
   const restart = async () => {
     runtime?.dispose();
     await eventually(() => !existsSync(join(dirname(stateFile), "owner.lock")));
@@ -100,7 +97,7 @@ async function fixture(t) {
   return {
     sourceId, sourceFile, targetCwd, faux, stateFile, restart, open,
     get runtime() { return runtime; }, get modelInitializations() { return modelInitializations; },
-    getSession, resolve: resolveSessionPath,
+    getSession, created: () => [...registry.values()].find(wrapper => wrapper.cwd === targetCwd),
     async item(id) { return (await runtime.query({ wakeup_id: id })).items[0]; },
     hold() {
       let release;
@@ -120,15 +117,13 @@ test("project schedule persists before any model initialization, then ends on ac
   f.faux.setResponses([held.response]);
   const task = await f.runtime.schedule(f.sourceId, { cwd: f.targetCwd, title: "Target handoff", after_seconds: 0.08, message: "Read target project rules" });
   assert.equal(f.modelInitializations, 0);
-  const targetFile = await f.resolve(task.targetSessionId);
-  assert.ok(targetFile && existsSync(targetFile));
-  const initial = SessionManager.open(targetFile);
-  assert.equal(initial.getHeader().parentSession, undefined);
-  assert.equal(initial.getCwd(), f.targetCwd);
-  assert.equal(initial.getSessionName(), "Target handoff");
-  assert.equal(initial.getEntries().some(entry => entry.type === "message" || entry.type === "custom_message"), false);
+  assert.equal(task.targetSessionId, undefined);
+  assert.equal(task.newSession, true);
+  assert.equal(f.created(), undefined);
   await eventually(async () => held.entered && !(await f.item(task.wakeupId)));
-  const target = f.getSession(task.targetSessionId);
+  const target = f.created();
+  assert.equal(target.inner.sessionManager.getHeader().parentSession, undefined);
+  assert.equal(target.inner.sessionManager.getSessionName(), "Target handoff");
   assert.equal(f.modelInitializations, 1);
   assert.equal(f.faux.state.callCount, 1);
   assert.ok(target.inner.systemPrompt.includes("TARGET_PROJECT_RULE_9371"));
@@ -137,13 +132,14 @@ test("project schedule persists before any model initialization, then ends on ac
   assert.ok(target.inner.sessionManager.getEntries().some(entry => entry.type === "custom_message" && entry.details.wakeupId === task.wakeupId));
   held.release();
   await eventually(() => !target.isRunning());
-  const [history] = await f.runtime.history(task.targetSessionId);
-  assert.deepEqual(history.events.map(entry => entry.event), ["created", "submitted"]);
+  const entries = SessionManager.open(target.sessionFile).getEntries();
+  assert.equal(entries.some(entry => entry.customType === "pi-web:wakeup"), false);
+  assert.equal(entries.filter(entry => entry.customType === WAKEUP_NOTIFICATION_TYPE && entry.details.targetSessionId === target.sessionId).length, 1);
   assert.deepEqual(await readFile(f.sourceFile), originalSource);
   assert.deepEqual(JSON.parse(await readFile(f.stateFile, "utf8")).tasks, []);
 });
 
-test("real model codemode calls can create by cwd and query status; cancellation keeps the unstarted target", { timeout: 15000 }, async t => {
+test("real model codemode calls can create by cwd and query status; cancellation creates no session", { timeout: 15000 }, async t => {
   const f = await fixture(t);
   const source = await f.open(f.sourceId, f.sourceFile);
   const input = { cwd: f.targetCwd, title: "Scheduled from model", after_seconds: 60, message: "Later handoff" };
@@ -156,15 +152,23 @@ test("real model codemode calls can create by cwd and query status; cancellation
   assert.equal(result?.isError, false);
   const [task] = f.runtime.list();
   assert.ok(task);
-  assert.notEqual(task.targetSessionId, f.sourceId);
-  const targetFile = await f.resolve(task.targetSessionId);
-  assert.equal(f.modelInitializations, 1, "only the source has an agent runtime");
-  assert.equal(f.getSession(task.targetSessionId), undefined);
+  assert.equal(task.targetSessionId, undefined);
+  assert.equal(task.cwd, f.targetCwd);
+  assert.equal(task.title, "Scheduled from model");
+  assert.equal((await f.item(task.wakeupId)).newSession, true);
   await f.runtime.cancel(task.wakeupId);
   assert.equal(await f.item(task.wakeupId), undefined);
-  assert.equal((await f.runtime.history(task.targetSessionId))[0].status, "cancelled");
-  assert.equal(existsSync(targetFile), true);
-  assert.equal(SessionManager.open(targetFile).getSessionName(), "Scheduled from model");
+  assert.equal(f.created(), undefined);
+  assert.equal(f.modelInitializations, 1, "only the source has an agent runtime");
+});
+
+test("a removed project fails delivery without creating a replacement directory", async t => {
+  const f = await fixture(t);
+  const task = await f.runtime.schedule(f.sourceId, { cwd: f.targetCwd, after_seconds: 0.08, message: "No recreation" });
+  await rm(f.targetCwd, { recursive: true });
+  await eventually(async () => (await f.item(task.wakeupId))?.status === "delivery_failed");
+  assert.equal(existsSync(f.targetCwd), false);
+  assert.equal(f.modelInitializations, 0);
 });
 
 test("persistent host restores an overdue pending target and never replays its accepted delivery", { timeout: 15000 }, async t => {
@@ -193,7 +197,6 @@ test("Stop after successful queueing leaves the wakeup complete and never resubm
   await eventually(() => held.entered);
   const task = await f.runtime.schedule(f.sourceId, { after_seconds: 0.02, message: "queued wakeup" });
   await eventually(async () => !(await f.item(task.wakeupId)));
-  await eventually(async () => (await f.runtime.history(f.sourceId))[0]?.status === "submitted");
   const stopped = source.send({ type: "abort" });
   held.release();
   await stopped;

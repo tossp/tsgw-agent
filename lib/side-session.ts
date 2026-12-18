@@ -3,13 +3,9 @@
  * a normal session forked from a parent's active tip (`createSideSession()` in
  * `lib/session-fork.ts`) with three differences, all decided here: a
  * `pi-web:side` entry hides it in its parent's family, and a hidden message
- * marks where the inherited history ends. Its request sends the parent's
- * full tool list (so its prompt prefix matches the parent's and reuses the
- * parent's cache) but runs only the parent's read-mostly built-in tools,
- * enforced at call time by the policy extension in `lib/side-tool-policy.ts`.
- * It loads pi-web's `codemode` built-in as its parent does, so a Code mode
- * parent's declarations stay the same too. The prompt is not touched, so
- * providers with native mid-conversation updates keep the cached prefix.
+ * marks where the inherited history ends. Tool-enabled side chats keep the
+ * parent's recorded tools and add schedule_wakeup. The policy extension
+ * limits execution to the read-mostly subset, scheduling and eligible Code mode.
  */
 
 import { getCurrentTools } from "@earendil-works/pi-ai";
@@ -111,10 +107,9 @@ export function sideOwnEntries<T extends SessionEntry>(entries: readonly T[]): r
 }
 
 /**
- * The tools a side chat's request names: the loadout pi recorded on the
- * branch, unchanged, so the request's tool list matches what the parent last
- * sent and the parent's prompt prefix, cache included, is reused. A pin is not
- * that list: pi-web carries extension tools beside a pin's coding tools, and a
+ * The parent's recorded loadout is the base for a side chat's tool list.
+ * The host adds schedule_wakeup when tools are enabled. A pin alone misses
+ * extension tools that pi-web carries beside the pin’s coding tools, and a
  * pin set after the branch point never reached the branch. The pin is the
  * answer only when nothing was recorded; `undefined` when neither is there
  * (older transcripts): pi's default loadout then, which is what the parent ran.
@@ -133,8 +128,7 @@ export function sideRequestToolNames(
  * and `codemode` when the parent's recorded loadout has it and its scripts have
  * one of those to call. The policy extension in `lib/side-tool-policy.ts`
  * enforces this at call time, scripts' calls included, and sideBoundaryText()
- * names it in the boundary message. Never more than the parent had, so a
- * Read-only parent stays without a shell.
+ * names it in the boundary message. Scheduling adds no shell or write tool.
  */
 export function sideExecutableToolNames(
   pinned: readonly string[] | undefined,
@@ -142,5 +136,7 @@ export function sideExecutableToolNames(
 ): string[] {
   const recorded = systemMessages.length > 0 ? getCurrentTools(systemMessages).map((tool) => tool.name) : undefined;
   const runnable = (pinned ?? recorded ?? SIDE_FALLBACK_TOOLS).filter((name) => SIDE_TOOLS.includes(name));
-  return runnable.length > 0 && recorded?.includes(CODEMODE_TOOL) ? [...runnable, CODEMODE_TOOL] : runnable;
+  if (pinned?.length === 0) return [];
+  if (runnable.length > 0 && recorded?.includes(CODEMODE_TOOL)) runnable.push(CODEMODE_TOOL);
+  return [...runnable, "schedule_wakeup"];
 }

@@ -189,7 +189,8 @@ export function WakeupRow({ item, locale, onClear, clearing, clearDisabled }: {
         <span>{wakeupText(locale, "continueInSameSession")}</span>
       </> : <>
         <a href={sessionDeepLink(item.sourceSessionId)}>{wakeupText(locale, "source")}</a>
-        <a href={sessionDeepLink(item.targetSessionId)}>{wakeupText(locale, "target")}</a>
+        {item.targetSessionId ? <a href={sessionDeepLink(item.targetSessionId)}>{wakeupText(locale, "target")}</a>
+          : <span>{wakeupText(locale, "newSession")}{item.title && ` · ${item.title}`}</span>}
       </>}
     </div>
     {onClear && canClearWakeup(item) && <button type="button" disabled={clearDisabled} onClick={() => onClear(item.wakeupId)}>{wakeupText(locale, clearing ? "clearing" : "clear")}</button>}
