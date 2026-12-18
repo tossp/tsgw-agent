@@ -46,6 +46,40 @@ test("cost presence follows Pi's actually selected tier, including strict thresh
   }
 });
 
+test("provider-reported totals include explicit zero without catalog rates or reported tokens", () => {
+  const unpriced = { cost: zero };
+  for (const stopReason of ["stop", "error", "aborted"]) {
+    for (const total of [0, 0.0123]) {
+      const response = message(stopReason);
+      response.usage.cost = { total, totalFromProvider: true };
+      const result = requestAttributes(unpriced, response);
+      assert.equal(result["gen_ai.cost.total_tokens"], total);
+      assert.equal(result["gen_ai.usage.total_tokens"], stopReason === "stop" ? 0 : undefined);
+    }
+  }
+  for (const total of [NaN, Infinity, -1]) {
+    const response = message("stop");
+    response.usage.cost = { total, totalFromProvider: true };
+    assert.equal(requestAttributes(unpriced, response)["gen_ai.cost.total_tokens"], undefined);
+  }
+  const estimate = message("stop", { ...zero, output: 5 });
+  estimate.usage.cost = { total: 0, totalFromProvider: false };
+  assert.equal(requestAttributes(unpriced, estimate)["gen_ai.cost.total_tokens"], undefined);
+});
+
+test("image-only rates count even when the selected tier has no other price", () => {
+  const configured = { cost: { ...zero, imageOutput: 40, tiers: [{ ...zero, inputTokensAbove: 100 }] } };
+  for (const imageOutput of [undefined, 3, 0]) {
+    const response = message("stop", { ...zero, input: 101, output: 5, imageOutput });
+    calculateCost(configured, response.usage);
+    const result = requestAttributes(configured, response);
+    assert.equal(result["gen_ai.cost.total_tokens"], response.usage.cost.total);
+    assert.equal(result["gen_ai.usage.output_tokens"], 5);
+    assert.equal(result["gen_ai.usage.total_tokens"], 106);
+    assert.equal(response.usage.cost.total, (imageOutput ?? 5) * 40 / 1_000_000);
+  }
+});
+
 test("invalid upstream counts and prices never become non-finite telemetry attributes", () => {
   const result = requestAttributes(model, {
     ...message("stop", { input: NaN, output: 2, cacheRead: -1, cacheWrite: 0 }),

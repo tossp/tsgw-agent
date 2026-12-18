@@ -63,14 +63,25 @@ const { AgentSession, createAgentSessionServices, ModelRuntime, SessionManager, 
 const { InMemoryCredentialStore, fauxProvider, fauxAssistantMessage } = await import("@earendil-works/pi-ai");
 const { createTracingAgentSessionFromServices, inheritRuntimeStreamAuth } = await import("./sdk-runtime.mjs");
 const faux = fauxProvider({ tokensPerSecond: 0 });
-const runtime = await ModelRuntime.create({
-  credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false,
+const credentials = new InMemoryCredentialStore();
+await credentials.modify(faux.provider.id, async () => ({
+  type: "oauth", access: "local-token", refresh: "local-refresh", expires: Date.now() + 3_600_000,
+}));
+const runtime = await ModelRuntime.create({ credentials, modelsPath: null, refreshOnCreate: false });
+runtime.registerNativeProvider({
+  ...faux.provider,
+  auth: { oauth: {
+    name: "Local OAuth", login: async () => { throw new Error("No login in tests"); },
+    refresh: async () => { throw new Error("No refresh in tests"); },
+    toAuth: async (credential) => ({ apiKey: credential.access }),
+  } },
 });
-runtime.registerNativeProvider(faux.provider);
 const cwd = process.cwd();
 const services = await createAgentSessionServices({
   cwd, agentDir: cwd, modelRuntime: runtime,
-  settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
+  settingsManager: SettingsManager.inMemory({
+    compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 100 }, retry: { enabled: false },
+  }),
   resourceLoaderOptions: {
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
   },
@@ -84,11 +95,28 @@ try {
   const wrapped = (...args) => original(...args);
   inheritRuntimeStreamAuth(original, wrapped);
   session.agent.streamFunction = wrapped;
+  let authCalls = 0;
+  const streamOptions = [];
+  const getAuth = runtime.getAuth.bind(runtime);
+  runtime.getAuth = (...args) => { authCalls++; return getAuth(...args); };
+  const streamSimple = runtime.streamSimple.bind(runtime);
+  runtime.streamSimple = (model, context, options) => {
+    streamOptions.push(options);
+    return streamSimple(model, context, options);
+  };
   faux.setResponses([fauxAssistantMessage("relocated bundle works")]);
-  await session.prompt("local regression");
+  await session.prompt("local regression " + "context ".repeat(30));
   const reply = session.messages.find((message) => message.role === "assistant");
   assert.equal(reply.stopReason, "stop");
   assert.ok(reply.content.some((block) => block.type === "text" && block.text.includes("relocated bundle works")));
+  faux.setResponses([fauxAssistantMessage("second answer")]);
+  await session.prompt("second question");
+  faux.setResponses(Array.from({ length: 3 }, () => fauxAssistantMessage("relocated summary")));
+  const compacted = await session.compact();
+  assert.match(compacted.summary, /relocated summary/);
+  assert.ok(streamOptions.some((options) => options.sessionId !== session.sessionId));
+  assert.equal(authCalls, streamOptions.length, "the actual SDK marker avoids a second auth pass");
+  assert.ok(streamOptions.every((options) => options.apiKey === undefined));
   console.log("RELOCATED_SDK_OK");
 } finally {
   session.dispose();
@@ -96,32 +124,44 @@ try {
 `);
   const env = { ...process.env, HOME: unrelatedCwd, PI_CODING_AGENT_DIR: unrelatedCwd };
   delete env.PI_PACKAGE_DIR;
-  const result = await exec(process.execPath, [runner], {
-    cwd: unrelatedCwd, env, timeout: 30_000,
-  });
-  assert.match(result.stdout, /RELOCATED_SDK_OK/);
+  const assetDir = join(root, "sdk-assets");
+  await mkdir(assetDir);
+  for (const [name, overrides] of [
+    ["default environment", {}],
+    ["PI_PACKAGE_DIR points to assets without SDK modules", { PI_PACKAGE_DIR: assetDir }],
+  ]) {
+    await t.test(name, async () => {
+      const result = await exec(process.execPath, [runner], {
+        cwd: unrelatedCwd, env: { ...env, ...overrides }, timeout: 30_000,
+      });
+      assert.match(result.stdout, /RELOCATED_SDK_OK/);
+    });
+  }
 
-  // Each process gets a fresh marker cache; neither failure may fall through to SDK creation.
-  const guardRunner = join(installedDir, "check-guard.mjs");
-  await writeFile(guardRunner, `
-import assert from "node:assert/strict";
-const { createTracingAgentSessionFromServices } = await import("./sdk-runtime.mjs");
-await assert.rejects(createTracingAgentSessionFromServices({}),
-  /Pi SDK Agent tracing auth contract changed/);
-console.log("SDK_GUARD_OK");
-`);
+  // Give the runtime entrypoint an incompatible installed SDK while the bundle's
+  // external still resolves the real one. Each child gets a fresh marker cache.
   const sdkEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
-  for (const [name, source] of [
-    ["missing runtime marker", `export { AgentSession } from ${JSON.stringify(sdkEntry)};`],
-    ["different AgentSession identity", "export class AgentSession {}\nexport function markRuntimeStreamFunction() {}"],
+  for (const [name, source, reason] of [
+    ["missing runtime module", undefined, "cannot load the runtime stream marker"],
+    ["missing runtime marker", `export { AgentSession } from ${JSON.stringify(sdkEntry)};`, "missing markRuntimeStreamFunction"],
+    ["different AgentSession identity", "export class AgentSession {}\nexport function markRuntimeStreamFunction() {}", "different AgentSession identity"],
   ]) {
     await t.test(`relocated bundle rejects ${name}`, async () => {
-      const incompatibleDir = join(root, name.replaceAll(" ", "-"));
+      const guardDir = join(root, name.replaceAll(" ", "-"));
+      const incompatibleDir = join(guardDir, "node_modules/@earendil-works/pi-coding-agent");
       await mkdir(join(incompatibleDir, "dist/core"), { recursive: true });
       await writeFile(join(incompatibleDir, "package.json"), JSON.stringify({ type: "module" }));
-      await writeFile(join(incompatibleDir, "dist/core/agent-session.js"), source);
+      if (source !== undefined) await writeFile(join(incompatibleDir, "dist/core/agent-session.js"), source);
+      const guardRunner = join(guardDir, "check-guard.mjs");
+      await writeFile(guardRunner, `
+import assert from "node:assert/strict";
+const { createTracingAgentSessionFromServices } = await import("../installed/sdk-runtime.mjs");
+await assert.rejects(createTracingAgentSessionFromServices({}),
+  (error) => error.message.includes("Pi SDK Agent tracing auth contract changed") && error.message.includes(${JSON.stringify(reason)}));
+console.log("SDK_GUARD_OK");
+`);
       const rejected = await exec(process.execPath, [guardRunner], {
-        cwd: unrelatedCwd, env: { ...env, PI_PACKAGE_DIR: incompatibleDir }, timeout: 30_000,
+        cwd: unrelatedCwd, env, timeout: 30_000,
       });
       assert.match(rejected.stdout, /SDK_GUARD_OK/);
     });
