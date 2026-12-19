@@ -88,6 +88,15 @@ export class WakeupRuntime {
 
   list(): Wakeup[] { return this.scheduler.list(); }
 
+  /** 只读当前调度实例。投递期间计时器已移除，仍须按任务状态判断。 */
+  hasPendingFrom(sessionId: string): boolean | null {
+    if (this.health.state !== "ready" || !this.isOwner()) return null;
+    for (const task of this.tasks.values()) {
+      if (task.sourceSessionId === sessionId && (task.status === "pending" || task.status === "dispatching")) return true;
+    }
+    return false;
+  }
+
   async cancel(wakeupId: string): Promise<Wakeup> {
     await this.ready();
     this.assertWritable();

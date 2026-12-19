@@ -133,6 +133,7 @@ type AgentSessionWrapperOptions = {
    * (a subagent the controller registers), the session has no cards and claims go unheard.
    */
   webPlugins?: WebPluginHost;
+  onUserControl?: (type: "stop" | "input") => void;
   /** A normal session: its cards are what its folder's sessions read without a runtime draw with. */
   rememberWebCards?: boolean;
   exactSystemPrompt?: () => string;
@@ -408,6 +409,7 @@ export class AgentSessionWrapper {
   // One entry per request already scheduled, kept after its timer fired (null) while the request
   // is open: a custom UI re-sends its request on every render, and must not push again.
   private readonly awaitingInputPushes = new Map<string, ReturnType<typeof setTimeout> | null>();
+  private readonly onUserControl?: AgentSessionWrapperOptions["onUserControl"];
   private readonly onDirectTurnSettled?: (aborted: boolean) => void;
   private readonly suppressCompletionNotifications: boolean;
   private readonly mcpHost?: WrapperMcpHost;
@@ -493,6 +495,7 @@ export class AgentSessionWrapper {
     this.onAgentRunComplete = options.onAgentRunComplete;
     this.onAwaitingInput = options.onAwaitingInput;
     this.awaitingInputPushDelayMs = options.awaitingInputPushDelayMs ?? AWAITING_INPUT_PUSH_DELAY_MS;
+    this.onUserControl = options.onUserControl;
     this.onDirectTurnSettled = options.onDirectTurnSettled;
     this.suppressCompletionNotifications = options.suppressCompletionNotifications ?? false;
     this.mcpHost = options.mcpHost;
@@ -1568,6 +1571,11 @@ export class AgentSessionWrapper {
     if (tracksMutation) this.activeMutatingCommands += 1;
     // A prompt counts from its arrival: a `!` sent right after it must not start
     // while it waits on the extensions or its admission, and then refuse it.
+    if (type === "abort") this.onUserControl?.("stop");
+    if (type === "steer" || type === "follow_up" ||
+        (type === "prompt" && !(typeof command.message === "string" && command.message.trimStart().startsWith("/")))) {
+      this.onUserControl?.("input");
+    }
     let arrivingPrompt = type === "prompt";
     if (arrivingPrompt) this.arrivingPromptCount += 1;
     const promptCounted = () => {
