@@ -3,8 +3,7 @@ import { createAgentSessionServices, createEventBus, getAgentDir, initTheme, Ses
 import { randomUUID } from "crypto";
 import { existsSync } from "fs";
 import { createTracingAgentSessionFromServices } from "../tsgw/agent-tracing";
-import { registerSessionActivity } from "../tsgw/session-activity";
-import { createWakeupExtension, getWakeupRuntime, peekWakeupRuntime } from "../tsgw/wakeups/server";
+import { createWakeupExtension, getWakeupRuntime } from "../tsgw/wakeups/server";
 import { createSessionManagementExtension } from "../tsgw/session-management";
 import { llamaCppExtension } from "./pi-sdk-internals";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
@@ -48,7 +47,7 @@ import {
   sideRequestToolNames,
 } from "./side-session";
 import { createSideChatToolPolicyExtension } from "./side-tool-policy";
-import { createSubagentController, getLiveSubagentStatus, hasUnsettledSubagentRun } from "./subagent-runtime";
+import { createSubagentController, getLiveSubagentStatus } from "./subagent-runtime";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
@@ -902,15 +901,6 @@ export async function startRpcSession(
     ];
     const eventBus = createEventBus();
     const webPlugins = new WebPluginHost(eventBus);
-    if (!subagentResources && !isSideChat && !chatOnly) {
-      registerSessionActivity(eventBus, () => {
-        const id = sessionManager.getSessionId();
-        return {
-          subagentsActive: hasUnsettledSubagentRun(id),
-          wakeupsPending: peekWakeupRuntime()?.hasPendingFrom?.(id) ?? null,
-        };
-      });
-    }
     // Before any wrapper exists: an extension's footer reads the git branch as it is created.
     await prepareGitBranchSource();
     const services = await createAgentSessionServices({
@@ -1125,8 +1115,6 @@ export async function startRpcSession(
         parentSessionId: tracingParent.parentSessionId, agentName: tracingParent.profile,
       } } : {}),
       webPlugins,
-      onUserControl: !chatOnly && !subagentResources && !isSideChat
-        ? type => eventBus.emit(`tsgw/v1/session-${type}`, {}) : undefined,
       rememberWebCards: !chatOnly && !subagentResources && !isSideChat,
       exactSystemPrompt,
       chatOnly,

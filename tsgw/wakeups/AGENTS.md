@@ -14,7 +14,7 @@
 | --- | --- |
 | `extension.ts` | 普通会话的五个工具与技能资源，侧聊和子代理的单独调度工具。 |
 | `scheduler.ts` | 进程内计时器；持久化和恢复由 runtime/store 负责。 |
-| `types.ts`、`runtime.ts` | 状态和健康类型；调度、取消、投递、持久化、恢复、查询与终态自动清理。`hasPendingFrom()` 供[主会话状态查询](../session-activity/AGENTS.md)只读检查发起方的待投递和投递中任务，不读取文件。 |
+| `types.ts`、`runtime.ts` | 状态和健康类型；调度、取消、投递、持久化、恢复、查询与终态自动清理。 |
 | `store.ts`、`ownership.ts` | 版本化清单校验、原子保存、单 owner 锁和失锁通知。 |
 | `host.ts` | 调用会话管理模块取得目标，发送 SDK 通知并确认接收或入队。 |
 | `query.ts`、`server-query.ts` | 工具/API 共用过滤、分页、详情和健康投影，以及已有 owner 的终态清理入口；查询不初始化 runtime。 |
@@ -30,7 +30,7 @@
 
 | 文件 | 函数或位置 | 接入职责 |
 | --- | --- | --- |
-| `lib/rpc-manager.ts` | `initializeWakeups()`、`SUBAGENT_CONTROLLER`、`startRpcSession()` | 主会话事件总线通过 `peekWakeupRuntime()` 查询既有调度器。注入会话查找、严格重开和新建入口。普通会话注册管理工具，侧聊和重开子代理只增加调度工具。 |
+| `lib/rpc-manager.ts` | `initializeWakeups()`、`SUBAGENT_CONTROLLER`、`startRpcSession()` | 注入会话查找、严格重开和新建入口。普通会话注册管理工具，侧聊和重开子代理只增加调度工具。 |
 | `lib/subagent-runtime.ts` | `SubagentRuntimeDependencies.wakeupExtension`、`start()` | 启用工具的子代理在启动时获得调度工具，维持原工具和资源范围。 |
 | `lib/side-session.ts` | `sideExecutableToolNames()` | 侧聊边界消息及工具策略允许安排唤醒。直接声明可能使工具列表与父会话不同。 |
 | `e2e/side-session.mjs`、`e2e/run.mjs` | 侧聊浏览器回归检查实际激活的工具声明及单独调度入口，执行权限由宿主策略集成测试核验。 |
