@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { TITLE_PROMPT } from "../tsgw/session-title";
+import { isHiddenCustomMessage } from "./message-display";
 
 const TITLE_TIMEOUT_MS = 90_000;
 const TITLE_MAX_TOKENS = 256;
@@ -91,7 +92,7 @@ export function buildTitleRequest(source: Agent, transcript: string): TitleReque
       }],
     },
     options: {
-      maxTokens: TITLE_MAX_TOKENS,
+      ...(thinkingLevel === "off" ? { maxTokens: TITLE_MAX_TOKENS } : {}),
       cacheRetention: "none",
       sessionId: randomUUID(),
       transport: source.transport,
@@ -168,7 +169,7 @@ function lineForMessage(message: AgentMessage, lastAssistant?: AgentMessage): st
   }
   if (message.role === "custom") {
     const text = textOf(message.content).trim();
-    return text ? `User: ${clip(text, USER_CHARS)}` : undefined;
+    return text ? `[Extension message] ${clip(text, USER_CHARS)}` : undefined;
   }
   if (message.role === "bashExecution") {
     const command = message.command.trim();
@@ -188,8 +189,11 @@ export function buildTitleTranscript(messages: AgentMessage[]): string {
     if (message.role === "assistant" && textOf(message.content).trim()) lastAssistant = message;
   }
 
+  const hasUserWords = messages.some((message) =>
+    message.role === "user" || message.role === "compactionSummary" || message.role === "branchSummary");
   const lines: string[] = [];
   for (const message of messages) {
+    if (message.role === "custom" && (hasUserWords || isHiddenCustomMessage(message))) continue;
     const line = lineForMessage(message, lastAssistant);
     if (line) lines.push(line);
   }

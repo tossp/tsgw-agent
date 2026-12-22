@@ -1,7 +1,7 @@
-// TSGW Agent.exe: a tray shell around the tsgw-agent launcher (bin/pi-web.js) for
+// Pi Web.exe: a tray shell around the pi-web launcher (bin/pi-web.js) for
 // Windows, the counterpart of packaging/macos/launcher.
 //
-//   TSGW Agent.exe                              this, the tray icon
+//   Pi Web.exe                              this, the tray icon
 //     └─ payload\node\node.exe pi-web.js    the npm package's launcher, unchanged
 //          └─ next-server                   in node's own kill-on-close job (libuv)
 //
@@ -18,7 +18,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
-using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -42,15 +41,15 @@ namespace PiWeb
     sealed class TrayApp : ApplicationContext
     {
         public const string AppName = "TSGW Agent";
-        const string DefaultPort = "30141";
 
         readonly string appDir = Path.GetDirectoryName(Application.ExecutablePath);
-        readonly string port = Environment.GetEnvironmentVariable("PORT") ?? DefaultPort;
+        string port = Port.Initial;
         readonly Control ui = new Control();
         readonly UpdateCheck updates = new UpdateCheck();
         Mutex single;
         NotifyIcon tray;
         ToolStripMenuItem remoteItem;
+        ToolStripMenuItem portItem;
         ToolStripMenuItem updateItem;
         readonly List<ToolStripItem> remoteDetails = new List<ToolStripItem>();
         System.Windows.Forms.Timer updateTimer;
@@ -79,7 +78,7 @@ namespace PiWeb
 
             // Opening the app again opens the page, as on macOS.
             bool first;
-            single = new Mutex(true, @"Local\io.github.tossp.tsgw-agent", out first);
+            single = new Mutex(true, @"Local\io.github.agegr.pi-web", out first);
             if (!first)
             {
                 OpenUrl();
@@ -88,12 +87,20 @@ namespace PiWeb
 
             // Something already answers there: most often a TSGW Agent that runs
             // already (`npx tsgw-agent`, `tsgw-agent`), so offer to open it.
-            if (PortInUse())
+            while (Port.InUse(port))
             {
                 var choice = Dialog.Show(L.T("port.inUse.title", port), L.T("port.inUse.detail"),
-                    L.T("port.inUse.open"), L.T("button.quit"));
-                if (choice == 0) OpenUrl();
-                return false;
+                    L.T("port.inUse.open"), L.T("port.inUse.other"), L.T("button.quit"));
+                if (choice != 1)
+                {
+                    if (choice == 0) OpenUrl();
+                    return false;
+                }
+                var other = PortDialog.Ask(L.T("port.otherTitle"), L.T("port.otherDetail"), L.T("button.ok"),
+                    Port.Suggestion(port), null);
+                if (other == null) continue;
+                Port.Stored = other;
+                port = other;
             }
 
             BuildTray();
@@ -110,24 +117,6 @@ namespace PiWeb
             return true;
         }
 
-        bool PortInUse()
-        {
-            int number;
-            if (!int.TryParse(port, out number) || number <= 0 || number > 65535) return false;
-            using (var client = new TcpClient())
-            {
-                try
-                {
-                    var attempt = client.BeginConnect("127.0.0.1", number, null, null);
-                    return attempt.AsyncWaitHandle.WaitOne(500) && client.Connected;
-                }
-                catch (SocketException)
-                {
-                    return false;
-                }
-            }
-        }
-
         // MARK: Server
 
         void StartServer()
@@ -135,7 +124,7 @@ namespace PiWeb
             var payload = Path.Combine(appDir, "payload");
             var nodeDir = Path.Combine(payload, "node");
             var node = Path.Combine(nodeDir, "node.exe");
-            var script = Path.Combine(payload, "app", "node_modules", "tsgw-agent", "bin", "pi-web.js");
+            var script = Path.Combine(payload, "app", "node_modules", "@agegr", "pi-web", "bin", "pi-web.js");
             var preload = Path.Combine(payload, "exit-with-app.cjs");
             if (!File.Exists(node) || !File.Exists(script) || !File.Exists(preload))
                 throw new Exception(L.T("error.payloadMissing"));
@@ -152,7 +141,7 @@ namespace PiWeb
 
             // exit-with-app.cjs stops the server once this app is gone: a second
             // line behind the job below, should the job not take.
-            var info = new ProcessStartInfo(node, "-r " + Quote(preload) + " " + Quote(script))
+            var info = new ProcessStartInfo(node, "-r " + Quote(preload) + " " + Quote(script) + " --port " + Quote(port))
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -171,13 +160,13 @@ namespace PiWeb
             // The tray menu's switch alone decides where the server listens: a
             // PI_WEB_HOSTNAME or PI_WEB_PASSWORD this app inherited must not
             // expose it while the switch is off.
-            // Nor does it listen on the network when tsgw-agent cannot replace the
+            // Nor does it listen on the network when pi-web cannot replace the
             // preview secret its npm package ships with
             // (bin/rotate-preview-secrets.js): anyone who knows that one gets
             // past the password. Here that is a folder unzipped where the user
             // cannot write.
             var password = RemoteAccess.Enabled ? RemoteAccess.Password : null;
-            var next = Path.Combine(payload, "app", "node_modules", "tsgw-agent", ".next");
+            var next = Path.Combine(payload, "app", "node_modules", "@agegr", "pi-web", ".next");
             var refused = password != null && !CanWrite(next);
             if (refused) password = null;
             if (password != null)
@@ -206,7 +195,7 @@ namespace PiWeb
                     L.T("remote.unavailableDetail"), L.T("button.ok"))));
         }
 
-        /// Whether tsgw-agent can rewrite its prerender manifest here, as it does
+        /// Whether pi-web can rewrite its prerender manifest here, as it does
         /// at each start: a file it may create in the folder, and the manifest
         /// not read-only.
         static bool CanWrite(string folder)
@@ -215,7 +204,7 @@ namespace PiWeb
             {
                 var manifest = Path.Combine(folder, "prerender-manifest.json");
                 if (File.Exists(manifest) && (File.GetAttributes(manifest) & FileAttributes.ReadOnly) != 0) return false;
-                var probe = Path.Combine(folder, ".tsgw-agent-write-" + Process.GetCurrentProcess().Id);
+                var probe = Path.Combine(folder, ".pi-web-write-" + Process.GetCurrentProcess().Id);
                 File.WriteAllText(probe, "");
                 File.Delete(probe);
                 return true;
@@ -273,7 +262,7 @@ namespace PiWeb
         /// Not reason enough to refuse to start, but worth a line in the log.
         void JobFailed(string call)
         {
-            WriteLog("[TSGW Agent] " + call + " failed (Windows error " + Marshal.GetLastWin32Error()
+            WriteLog("[Pi Web] " + call + " failed (Windows error " + Marshal.GetLastWin32Error()
                 + "): node.exe is not tied to this app, and outlives it if the app ends without Quit.");
         }
 
@@ -286,7 +275,7 @@ namespace PiWeb
         }
 
         /// Ends node.exe, and with it next-server (node's job). Windows has no
-        /// SIGTERM to forward: tsgw-agent's own `tsgw-agent stop` ends the tree too.
+        /// SIGTERM to forward: pi-web's own `pi-web stop` ends the tree too.
         void StopServer()
         {
             var stopping = server;
@@ -333,10 +322,13 @@ namespace PiWeb
             menu.Items.Add(new ToolStripSeparator());
             remoteItem = new ToolStripMenuItem(L.T("remote.menu"), null, (s, e) => ToggleRemoteAccess());
             menu.Items.Add(remoteItem);
+            portItem = new ToolStripMenuItem("", null, (s, e) => ChangePort());
+            menu.Items.Add(portItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(L.T("menu.quit"), null, (s, e) => ExitThread());
             menu.Opening += (s, e) =>
             {
+                portItem.Text = L.T("port.menu", port);
                 RefreshRemoteItems(menu);
                 UpdateSeen();
             };
@@ -418,6 +410,15 @@ namespace PiWeb
             RestartServer();
         }
 
+        void ChangePort()
+        {
+            var chosen = PortDialog.Ask(L.T("port.title"), L.T("port.detail"), L.T("remote.changeButton"), port, port);
+            if (chosen == null || chosen == port) return;
+            Port.Stored = chosen;
+            port = chosen;
+            RestartServer();
+        }
+
         // MARK: Updates
 
         /// At start and once a day. The app does not replace itself (Windows
@@ -445,7 +446,7 @@ namespace PiWeb
                 menu.Items.Insert(1, new ToolStripSeparator());
             }
             updateItem.Text = L.T("update.downloadMenu", update.Version);
-            WriteLog("[TSGW Agent] TSGW Agent " + update.Version + " is available");
+            WriteLog("[Pi Web] Pi Web " + update.Version + " is available");
             // A red dot on the tray icon, not a dialog: nothing interrupts.
             // Choosing the menu item still shows how to put it in place.
             if (Settings.SeenUpdateVersion != update.Version) ShowUpdateBadge(update);
@@ -661,6 +662,19 @@ namespace PiWeb
             layout.Controls.Add(new Label { Text = text, AutoSize = true, MaximumSize = new Size(440, 0) });
             form.Controls.Add(layout);
             return layout;
+        }
+
+        /// What was wrong with the last answer, in red above the fields.
+        public static void AddProblem(FlowLayoutPanel layout, string problem)
+        {
+            layout.Controls.Add(new Label
+            {
+                Text = problem,
+                AutoSize = true,
+                MaximumSize = new Size(440, 0),
+                ForeColor = Color.Firebrick,
+                Margin = new Padding(0, 8, 0, 0),
+            });
         }
 
         /// The first button is the default (Enter), the last one Esc.
