@@ -262,7 +262,7 @@ namespace PiWeb
         /// Not reason enough to refuse to start, but worth a line in the log.
         void JobFailed(string call)
         {
-            WriteLog("[Pi Web] " + call + " failed (Windows error " + Marshal.GetLastWin32Error()
+            WriteLog("[TSGW Agent] " + call + " failed (Windows error " + Marshal.GetLastWin32Error()
                 + "): node.exe is not tied to this app, and outlives it if the app ends without Quit.");
         }
 
@@ -446,7 +446,7 @@ namespace PiWeb
                 menu.Items.Insert(1, new ToolStripSeparator());
             }
             updateItem.Text = L.T("update.downloadMenu", update.Version);
-            WriteLog("[Pi Web] Pi Web " + update.Version + " is available");
+            WriteLog("[TSGW Agent] TSGW Agent " + update.Version + " is available");
             // A red dot on the tray icon, not a dialog: nothing interrupts.
             // Choosing the menu item still shows how to put it in place.
             if (Settings.SeenUpdateVersion != update.Version) ShowUpdateBadge(update);
