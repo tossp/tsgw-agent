@@ -1,7 +1,7 @@
 import type { Integration } from "@sentry/core";
 import * as Sentry from "@sentry/nextjs";
 
-const OPERATIONS = new Set(["gen_ai.invoke_agent", "gen_ai.chat", "gen_ai.execute_tool"]);
+const OPERATIONS = new Set(["gen_ai.invoke_agent", "gen_ai.chat", "gen_ai.execute_tool", "tsgw.sessions.stats"]);
 const AUTO_AI_INTEGRATIONS = new Set([
   "LangChain", "LangGraph", "Mastra", "PiDurable", "VercelAI", "OpenAI",
   "Anthropic_AI", "Google_GenAI", "Mistral", "Groq", "TogetherAI", "McpServer",

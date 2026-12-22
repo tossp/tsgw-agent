@@ -14,7 +14,7 @@ const { getCatConfig } = await jiti.import("../cat-monitoring/server.ts");
 const { AgentTracer } = await jiti.import("./tracer.ts");
 
 const marker = { "tsgw.agent_tracing": true };
-const operations = ["gen_ai.invoke_agent", "gen_ai.chat", "gen_ai.execute_tool"];
+const operations = ["gen_ai.invoke_agent", "gen_ai.chat", "gen_ai.execute_tool", "tsgw.sessions.stats"];
 const removedIntegrations = ["Anthropic_AI", "Google_GenAI", "Groq", "LangChain", "LangGraph", "Mastra",
   "McpServer", "Mistral", "OpenAI", "PiDurable", "TogetherAI", "VercelAI"];
 
@@ -250,7 +250,7 @@ test("default tracing collects every marked manual root at 100% and sends comple
     start("http.server").end();
     await Sentry.flush(2000);
     const sent = spans(envelopes);
-    assert.equal(sent.length, 30);
+    assert.equal(sent.length, 40);
     assert.deepEqual(new Set(sent.map((span) => attributes(span)["sentry.op"])), new Set(operations));
     assert.ok(sent.every((span) => attributes(span)["tsgw.agent_tracing"] === true));
     assert.ok(sent.every((span) => span.is_segment === true));

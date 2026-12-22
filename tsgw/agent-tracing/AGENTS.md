@@ -7,7 +7,7 @@
 ## 范围与接口
 
 - 仅在 TSGW fork 中维护；复用现有 `av8d/tsgw-agent` CAT 项目、DSN、Release 与源码映射链路。
-- 服务端默认创建手动 Agent/model/tool spans，采样 100%；无需环境变量，不提供额外运行时启停开关。不启用普通 HTTP、浏览器或 Edge 性能追踪。
+- 服务端默认创建手动 Agent/model/tool spans，采样 100%；无需环境变量，不提供额外运行时启停开关。不启用普通 HTTP、浏览器或 Edge 性能追踪。`/api/sessions/stats` 的 TSGW 诊断 span 是性能排障专用例外，只记录批量规模和聚合耗时，不记录会话正文。
 - 当前手动埋点设置模型/provider、工具名称、token、缓存 token、SDK 提供的美元费用（供应商报告值或目录估算值）、时长/状态、实例与会话关系；这描述当前实现，不是已批准的“只采元数据”政策。正文映射尚未实现，不能声称已有聊天回放。
 - `AgentTracer(session, options)` 包装公开 `agent.streamFunction`；宿主在原始事件订阅调用 `onEvent()`，现有错误捕获通过 `withScope()` 关联，在释放会话时调用 `dispose()`。
 - 每个 SDK session 一个实例，不依赖 SSE 订阅数；root 使用新 trace，跨轮通过 session UUID 的 `gen_ai.conversation.id` 聚合。
@@ -34,6 +34,7 @@
 | `AgentSessionWrapper.start()` 原始 `inner.subscribe` | 必要事件边界：在客户端投影、重播和 SSE 监听之前消费原始生命周期；浏览器连接数不影响采集。 |
 | `AgentSessionWrapper.emit()` | 现有错误捕获的局部 scope：关联原有错误到相应 span，不重复 capture，也不改变错误内容/过滤。 |
 | `AgentSessionWrapper.destroy()` | 必要释放：中断未结束 spans，恢复原 streamFunction，避免迟到 result 重复上报。 |
+| `app/api/sessions/stats/route.ts` 的 POST | TSGW 性能诊断接入：记录 stats 批量规模、成功/缺失/失败数量及解析、统计、settings 分段耗时，不记录 session ID 或会话正文。 |
 | `lib/rpc-manager.ts` 的 `startRpcSession()` wrapper 创建及 `SUBAGENT_CONTROLLER` 的 `registerSession` 回调 | 必要父子标识：普通/重开与新建子代理两条入口均使用已有 `sessionEntries`/内存 manager 的 `readSubagentRun` 元数据，不新增会话文件读取/写入。 |
 | `tsgw/cat-monitoring/server-init.ts` 初始化（根 `sentry.server.config.ts` 的 Node 专用接线） | 服务端配置：在现有 CAT 配置后合入本模块独立 `policy.ts` 选项；浏览器/Edge/共享 CAT 配置、发布与 source maps 不变。 |
 | `tsgw/AGENTS.md` 的公共入口表、`docs/agents/sessions.md` CAT 小节 | 模块薄索引；根 `AGENTS.md` 通过 TSGW fork 模块规则与会话主题文档指向这些索引。错误采集边界见 `../cat-monitoring/AGENTS.md`，构建补传见 `../cat-monitoring/BUILD.md`。 |
