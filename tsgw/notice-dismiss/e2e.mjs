@@ -232,7 +232,10 @@ try {
       await waitCards(settled.slice(1));
       report(`PASS desktop: leaving the card resumes expiry after ${resumedMs}ms (remaining time, not a reset)`);
 
-      await card(0).locator("span[tabindex='0']").focus();
+      // 鼠标操作后的脚本 focus 不触发 :focus-visible，用键盘移入正文。
+      await closeOf(0).focus();
+      await page.keyboard.press("Shift+Tab");
+      assert.ok(await card(0).locator("span[tabindex='0']:focus-visible").count());
       await delay(6_000);
       await waitCards(settled.slice(1));
       report("PASS desktop: keyboard focus also pauses auto-expiry");
