@@ -240,7 +240,7 @@ try {
       assert.deepEqual(await page.evaluate(() => ({
         className: document.activeElement?.className ?? "",
         ownCard: document.activeElement?.closest(".notice-shelf-item") === document.querySelector(".notice-shelf-item"),
-      })), { className: "notice-shelf-dismiss", ownCard: true }, "Tab reaches the Close button of the focused card");
+      })), { className: "notice-shelf-close", ownCard: true }, "Tab reaches the Close button of the focused card");
       await page.keyboard.press("Space");
       await waitCards(settled.slice(2));
       report("PASS desktop: Tab + Space dismisses exactly the focused card");

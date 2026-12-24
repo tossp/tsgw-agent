@@ -26,6 +26,7 @@ CAT 归档和补传属于 `../cat-monitoring/`；登录与 Playwright 登录辅�
 | `bin/pi-web-update.js`：`fetchLatestVersion()`、`getInstallKind()`、`runNpmInstall()`、`runUpdate()` | 以当前包和通道检查及安装更新；仅解析 npm 全局根的链接，拒绝链接到源码的包自动更新；保留上游 `realpathOrSelf()`、npm 调用、运行状态与 npx 守卫 |
 | `bin/run-records.js`：`isRecordProcess()` | launcher 在 POSIX 增加 `tsgw-agent` 识别，保留 `pi-web`、Next 子进程和 Windows 判定 |
 | `app/api/app-update/route.ts`：`NPM_LATEST_URL`、`fetchLatestVersion()` | Web 更新端点以本模块选择包及通道，使用上游刷新缓存、超时及响应契约；`PI_OFFLINE` 或 `PI_WEB_SKIP_VERSION_CHECK=1` 时跳过请求 |
+| `lib/rotate-preview-secrets.test.mjs` 的 `makeInstall()` | 模拟安装包含 CLI 所需的 `tsgw/release/index.js` 和 semver，验证完整安装能启动、轮换失败拒绝启动。 |
 | `lib/pi-web-options.test.mjs`、`lib/pi-web-cli-commands.test.mjs` | CLI 名称随 manifest；宿主保留安装方式与更新决策测试，本模块 `release.test.mjs` 验证稳定版更新、版本比较和真实全局根链接及源码包链接场景 |
 | `.github/workflows/publish.yml`：`jobs.npm.if` | 上游 npm job 只允许 `agegr/pi-web`；保留 `check-tag` 和 `container` job |
 | `.github/workflows/tsgw-npm.yml`：`build`、`publish`、`alias`、`mirror`、`cat-upload` job | `0.1.<run_number>` 单版本双标签、源测试、版本派生、打包、安装冒烟、产物完整性、发布守卫及 OIDC；`Release helper tests` 逐模块确认 release/CAT 测试非空再显式运行；仅发布成功后启动独立镜像验收，CAT 归档和补传沿各自 job 边界 |

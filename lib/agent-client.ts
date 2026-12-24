@@ -8,6 +8,7 @@
 // hooks/useAgentSession.ts. This helper collapses that down to one line.
 
 import { reportCatError } from "../tsgw/cat-monitoring";
+import { SIGNED_OUT_CODE } from "./login-destination";
 import { missingCwdFromBody } from "./missing-cwd";
 
 export class AgentCommandError extends Error {
@@ -33,8 +34,9 @@ export const EXTENSION_REPORTED_CODE = "extension_reported";
 
 export function isPromptRejectedError(error: unknown): error is AgentCommandError {
   return error instanceof AgentCommandError
-    && error.code === "prompt_rejected"
-    && error.accepted === false;
+    && ((error.code === "prompt_rejected" && error.accepted === false)
+      // Pi Web's own sign-in refusal answers before any route runs.
+      || (error.status === 401 && error.code === SIGNED_OUT_CODE));
 }
 
 /**

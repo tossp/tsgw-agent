@@ -18,11 +18,11 @@ macOS 与 Windows 桌面版使用 TSGW npm 流水线已经构建及验收的同�
 | 位置 | fork 接入内容 |
 | --- | --- |
 | `packaging/macos/build-app.sh` | `TSGW Agent.app`、`TSGWAgent` 可执行文件、`io.github.tossp.tsgw-agent` bundle ID、`tsgw-agent` npm 安装及裁剪排除目录、对应 zip 名称；保留 Node 官方摘要、目标架构、spawn-helper 权限、Mach-O 签名及解压复验。 |
-| `packaging/macos/launcher/main.swift` | `appName` 决定缓存、日志和窗口品牌，`prepareRuntime()`、`startServer()`、`serverEnvironment()` 使用 `app/node_modules/tsgw-agent`，更新后重启使用 `Contents/MacOS/TSGWAgent`。`RemoteAccess` 继续通过 `appName` 定位 Application Support 数据。 |
+| `packaging/macos/launcher/main.swift` | `releasesURL` 指向 fork 发布页，`appName` 决定缓存、日志和窗口品牌，`prepareRuntime()`、`startServer()`、`serverEnvironment()` 使用 `app/node_modules/tsgw-agent`，更新后重启使用 `Contents/MacOS/TSGWAgent`。`RemoteAccess` 继续通过 `appName` 定位 Application Support 数据。 |
 | `packaging/macos/launcher/updater.swift` | `Updater` 的 GitHub feed 和按架构选 zip 的名称；保留 GitHub SHA256 digest、解压后签名、bundle ID 与版本验证。 |
 | `packaging/windows/build-app.sh` | `TSGW Agent` 解压顶层目录及 exe、`tsgw-agent` npm 安装与裁剪排除目录、对应 zip 名称；保留 Node 官方摘要、目标架构、180 字符 Explorer 路径检查、要求 launcher 构建成功。 |
 | `packaging/windows/launcher/PiWeb.csproj`、`app.manifest` | Windows exe 组装名、产品、公司、图标和 assembly identity；`PiWeb` 内部项目名与 namespace 仍为上游源码内部名称。 |
-| `packaging/windows/launcher/Program.cs` | `TrayApp.AppName`、独立 mutex `Local\io.github.tossp.tsgw-agent`、启动脚本及 `.next` 目录、日志和更新提示；保留进程关闭和远程访问逻辑。 |
+| `packaging/windows/launcher/Program.cs` | `ReleasesUrl` 指向 fork 发布页，`TrayApp.AppName`、独立 mutex `Local\io.github.tossp.tsgw-agent`、启动脚本及 `.next` 目录、日志和更新提示；保留进程关闭和远程访问逻辑。 |
 | `packaging/windows/launcher/Support.cs` | `Settings` 注册表 `HKCU\Software\TSGW Agent` 与 `%LOCALAPPDATA%\TSGW Agent` 数据目录；DPAPI entropy `io.github.tossp.tsgw-agent remote access`；`UpdateCheck` feed、user-agent 和 asset 名称。 |
 | `packaging/locales/*.lproj/Localizable.strings` | 5 种语言统一产品名称，保留翻译 key 与占位符校验。 |
 | `packaging/desktop-icon.png`、`packaging/windows/launcher/tsgw-agent.ico` | 取 fork 已有三色 Pi 品牌 SVG `public/icons/pi-blocks.svg` 生成 macOS 图标源与 Windows 6 尺寸 ICO，替换原 Windows 图标资源。更新品牌图标时重新生成两份。 |
