@@ -136,7 +136,7 @@ try {
   let reader;
   let terminalPid;
   try {
-    const response = await fetch(`${base}/api/terminal/${id}/events`, {
+    const response = await fetch(`${base}/api/terminal/events?t=${encodeURIComponent(id)}:0`, {
       headers: { Authorization: `Basic ${Buffer.from(`pi:${password}`).toString("base64")}` },
       signal: controller.signal,
     });
