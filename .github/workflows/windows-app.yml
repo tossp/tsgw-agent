@@ -28,6 +28,8 @@ jobs:
           node-version: 26
           cache: npm
 
+      - run: npm ci --ignore-scripts
+
       - name: Download the built npm artifact
         uses: actions/download-artifact@v8
         with:
@@ -39,7 +41,8 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          tarball=$(bash packaging/verify-tarball.sh "$RUNNER_TEMP/tsgw-package" "$VERSION")
+          tarball=$(bash packaging/verify-tarball.sh \
+            "$RUNNER_TEMP/tsgw-package" "$VERSION")
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
 
       - name: Build TSGW Agent (x64)
@@ -158,6 +161,58 @@ jobs:
           "wrong password -> $wrong, right password -> $right"
           if ($wrong -ne "401" -or $right -ne "200") { throw "the password check did not hold" }
           Stop-App $app
+
+          # A new first password must clear the previous LAN switch.
+          $data = Join-Path $env:LOCALAPPDATA "TSGW Agent"
+          Remove-Item (Join-Path $data "remote-access-password")
+          $assembly = [System.Reflection.Assembly]::LoadFile($exe)
+          $remote = $assembly.GetType("PiWeb.RemoteAccess")
+          $first = $remote.GetMethod("SetFirstPassword")
+          $null = $first.Invoke($null, @($password))
+          $settings = "HKCU:\Software\TSGW Agent"
+          Set-ItemProperty $settings -Name PhoneAccess -Value 1 -Type DWord
+          # Use the key format from an earlier build.
+          @{
+            networkName = "pi-web-0123456789abcdef"
+            networkSecret = "made-up-for-this-runner-0123456789"
+            nodes = $null
+          } | ConvertTo-Json | Set-Content (Join-Path $data "phone-access.json")
+          $app = Start-Process -FilePath $exe -PassThru
+          $null = Wait-Page "http://127.0.0.1:$port/login2"
+          $listen = Get-NetTCPConnection -LocalPort $port -State Listen
+          if (($listen.LocalAddress -join ",") -ne "127.0.0.1") {
+            throw "phone access opened the server port to the network"
+          }
+          $payload = Join-Path $dir "TSGW Agent\payload"
+          $core = Join-Path $payload "easytier\easytier-core.exe"
+          $log = Join-Path $data "Logs\phone-access.log"
+          & node packaging/phone-access/e2e.mjs $core $log $port $password
+          if ($LASTEXITCODE) { throw "the phone did not reach TSGW Agent" }
+          function Test-Tunnel {
+            return !!(Get-Process easytier-core -ErrorAction SilentlyContinue)
+          }
+          function Assert-NoTunnel($when) {
+            for ($i = 0; $i -lt 20; $i++) {
+              if (-not (Test-Tunnel)) { return "no tunnel $when" }
+              Start-Sleep -Milliseconds 500
+            }
+            throw "easytier-core.exe still runs $when"
+          }
+          Stop-App $app
+          Assert-NoTunnel "after the app ended"
+
+          # The tunnel must stop before the user dismisses the error.
+          $app = Start-Process -FilePath $exe -PassThru
+          $null = Wait-Page "http://127.0.0.1:$port/login2"
+          for ($i = 0; $i -lt 40 -and -not (Test-Tunnel); $i++) {
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not (Test-Tunnel)) { throw "no tunnel to begin with" }
+          & $ours | Where-Object { $_.CommandLine -like "*pi-web.js*" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+          Assert-NoTunnel "while the app shows the error"
+          if ($app.HasExited) { throw "the app showed no error" }
+          Stop-Process -Id $app.Id -Force
 
       - uses: actions/upload-artifact@v7
         with:

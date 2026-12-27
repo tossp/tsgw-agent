@@ -28,7 +28,7 @@ macOS 与 Windows 桌面版使用 TSGW npm 流水线已经构建及验收的同�
 | `packaging/desktop-icon.png`、`packaging/windows/launcher/tsgw-agent.ico` | 取 fork 已有三色 Pi 品牌 SVG `public/icons/pi-blocks.svg` 生成 macOS 图标源与 Windows 6 尺寸 ICO，替换原 Windows 图标资源。更新品牌图标时重新生成两份。 |
 | `packaging/exit-with-app.cjs` | 更新注释品牌，保留实际的 `PI_WEB_APP_PID` 和进程监测行为。 |
 | `packaging/verify-tarball.sh`、`verify-tarball.test.mjs` | 同次 npm artifact 的共享校验入口与真实 tarball fixture 回归。 |
-| `.github/workflows/{macos,windows}-app.yml` | `workflow_call`、同次 artifact 下载及验证、四架构平台 zip 上传，由调用方发布；Windows 保留上游 x64 启动冒烟并换用 TSGW 品牌、存储身份和 `/login2` 路由。 |
+| `.github/workflows/{macos,windows}-app.yml` | `workflow_call`、同次 artifact 下载及验证、四架构平台 zip 上传，由调用方发布；通过 `npm ci --ignore-scripts` 提供手机访问打包所需的 qrcode-generator，运行 macOS 启动器测试；Windows 保留上游 x64 启动和手机访问冒烟并换用 TSGW 品牌、存储身份和 `/login2` 路由。 |
 
 CLI 文件仍是包内 `bin/pi-web.js`。保留宿主默认端口 `30141`、`PORT` 和 `PI_WEB_*` 环境变量，以及默认 pi Agent 数据位置；桌面自己的设置、密码、日志和 macOS payload cache 使用 TSGW 身份。
 
