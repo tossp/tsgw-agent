@@ -10,7 +10,7 @@
   "bugs": {
     "url": "https://github.com/tossp/tsgw-agent/issues"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=22.19.0"
   },

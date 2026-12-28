@@ -179,4 +179,4 @@ demo/            Статическое демо для GitHub Pages (см. demo
 
 ## Лицензия
 
-[MIT](../LICENSE)
+[MITNC-1.0 (TossPig) · MIT (upstream)](../LICENSE)

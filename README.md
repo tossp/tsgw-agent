@@ -189,4 +189,4 @@ See [AGENTS.md](./AGENTS.md) for the development notes and the topic notes in `d
 
 ## License
 
-[MIT](./LICENSE)
+[MITNC-1.0 (TossPig) · MIT (upstream)](./LICENSE)

@@ -181,4 +181,4 @@ demo/            发布到 GitHub Pages 的静态演示站（见 demo/README.md�
 
 ## 许可证
 
-[MIT](../LICENSE)
+[MITNC-1.0 (TossPig) · MIT (upstream)](../LICENSE)

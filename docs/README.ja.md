@@ -179,4 +179,4 @@ demo/            GitHub Pages で公開する静的デモ（demo/README.md を�
 
 ## ライセンス
 
-[MIT](../LICENSE)
+[MITNC-1.0 (TossPig) · MIT (upstream)](../LICENSE)
