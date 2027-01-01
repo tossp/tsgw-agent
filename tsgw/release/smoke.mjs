@@ -120,7 +120,8 @@ try {
   await page.waitForURL(`${base}/?tsgw-release-smoke=1`, { timeout: 60000 });
   const cookies = await context.cookies();
   secrets.push(...cookies.map((cookie) => cookie.value));
-  assert.ok(cookies.some((cookie) => cookie.name === "pi_web_session" && cookie.httpOnly));
+  const expectedCookie = base.startsWith("https://") ? "pi_web_session" : "pi_web_session_http";
+  assert.ok(cookies.some((cookie) => cookie.name === expectedCookie && cookie.httpOnly));
   assert.deepEqual(await (await context.request.get(`${base}/api/web-auth`)).json(), { enabled: true, authenticated: true });
   const update = await (await context.request.get(`${base}/api/app-update`)).json();
   assert.equal(update.currentVersion, metadata.version, "Web build must embed this artifact's version");

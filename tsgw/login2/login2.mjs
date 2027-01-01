@@ -153,7 +153,8 @@ try {
   assert.equal(await piPage.locator("#pi-access-password").isDisabled(), true);
   await piPage.locator('[data-pi-phase="request"]').waitFor();
   assert.equal(piPosts, 1);
-  const piCookie = (await piContext.cookies()).find((piItem) => piItem.name === "pi_web_session");
+  const piExpectedCookie = piBase.startsWith("https://") ? "pi_web_session" : "pi_web_session_http";
+  const piCookie = (await piContext.cookies()).find((piItem) => piItem.name === piExpectedCookie);
   assert.ok(piCookie?.httpOnly);
   assert.deepEqual(await (await piContext.request.get(`${piBase}/api/web-auth`)).json(), { enabled: true, authenticated: true });
   await piPage.locator('[data-pi-phase="read"]').waitFor();
@@ -280,7 +281,7 @@ try {
   await piMobile.unroute("**/api/web-auth");
   await piMobile.locator('form button[type="submit"]').click();
   await piMobile.waitForURL(`${piBase}/`, { timeout: 60000 });
-  assert.ok((await piMobileContext.cookies()).some((piItem) => piItem.name === "pi_web_session"));
+  assert.ok((await piMobileContext.cookies()).some((piItem) => piItem.name === piExpectedCookie));
   piRecord("Mobile/short viewport, reduced motion, missing-cookie rejection and open-redirect rejection");
   await runPiTranslatedLayoutChecks(piBrowser, piBase, piPassword);
   await runPiVoiceTimingChecks(piBrowser, piBase, piPassword);

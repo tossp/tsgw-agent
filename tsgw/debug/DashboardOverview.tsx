@@ -27,8 +27,14 @@ export function DashboardOverview({ reply, clock, t, locale }: { reply: DebugSna
       <summary>{t("debug.pages.title")} · {global.pages.length}</summary>
       {global.pages.length === 0 && <p className={styles.note}>{t("debug.none")}</p>}
       {global.pages.map((entry, index) => {
-        const total = entry.agent + entry.terminal + entry.fileWatch;
-        const kinds = joinParts([`${t(DEBUG_SOURCE_KIND_KEYS.agent)} ${entry.agent}`, `${t(DEBUG_SOURCE_KIND_KEYS.terminal)} ${entry.terminal}`, `${t(DEBUG_SOURCE_KIND_KEYS["file-watch"])} ${entry.fileWatch}`]);
+        const notifications = entry.notifications ?? 0;
+        const total = entry.agent + entry.terminal + entry.fileWatch + notifications;
+        const kinds = joinParts([
+          `${t(DEBUG_SOURCE_KIND_KEYS.agent)} ${entry.agent}`,
+          `${t(DEBUG_SOURCE_KIND_KEYS.terminal)} ${entry.terminal}`,
+          `${t(DEBUG_SOURCE_KIND_KEYS["file-watch"])} ${entry.fileWatch}`,
+          notifications > 0 ? `${t(DEBUG_SOURCE_KIND_KEYS.notifications)} ${notifications}` : undefined,
+        ]);
         return <article className={styles.pageRow} key={`${entry.holder ?? ""}:${index}`}>
           <strong className={styles.pageClient}>{entry.client ?? t("debug.pages.unknownClient")}</strong><span className={styles.badge}>SSE {total}</span>
           <span className={styles.pageAddress}>{entry.address ?? "—"}</span><span className={styles.pageHolder} title={entry.holder ?? undefined}>{entry.holder === null ? t("debug.holder.none") : shortDebugId(entry.holder)}</span><span className={styles.pageKinds}>{kinds}</span>

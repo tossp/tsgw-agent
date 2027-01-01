@@ -60,6 +60,7 @@ async function withFixture(t, check) {
       subscriptions: [{ endpoint: "https://fixture.invalid", keys: { p256dh: "fixture", auth: "fixture" }, locale: "en" }] }),
     saveState: () => assert.fail("fixture push state must not be written"),
     generateVapidKeys: () => assert.fail("fixture already has keys"),
+    publish: () => {},
     send: async (_subscription, payload) => { pushes.push(JSON.parse(payload)); },
   }));
   const paths = new Map(), wrappers = new Set(), reopened = [], reopenErrors = [];

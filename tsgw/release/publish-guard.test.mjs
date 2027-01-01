@@ -41,12 +41,20 @@ test("the alias job waits for propagation and only adds next to the published ve
   assert.match(result.stdout, /^true dist-tag add tsgw-agent@0\.1\.59 next /);
 });
 
-test("desktop release requires both platforms and uses the same commit and all four archives", () => {
+test("desktop release requires both platforms and uses the same commit and all four archives with update feeds", () => {
   const job = workflow.jobs["desktop-release"];
   assert.deepEqual(job.needs, ["build", "alias", "macos", "windows"]);
   const script = job.steps.find(item => item.env?.GH_TOKEN).run;
   for (const head of ["current", "moved"]) {
     const result = spawnSync("bash", ["-c", `
+      tmp=$(mktemp -d)
+      trap 'rm -rf "$tmp"' EXIT
+      cd "$tmp"
+      for p in macos windows; do
+        for a in arm64 x64; do
+          printf '{"version":"0.1.59"}' > "TSGW-Agent-$p-$a.json"
+        done
+      done
       unzip() { echo "check $2"; }
       gh() { if [[ $1 == api ]]; then echo "$HEAD_SHA"; else echo "$*"; fi; }
       ${script}
@@ -62,8 +70,10 @@ test("desktop release requires both platforms and uses the same commit and all f
     for (const platform of ["macos", "windows"]) {
       for (const arch of ["arm64", "x64"]) {
         const file = `TSGW-Agent-${platform}-${arch}.zip`;
+        const feed = `TSGW-Agent-${platform}-${arch}.json`;
         assert.ok(result.stdout.includes(`check ${file}\n`));
         assert.ok(command.includes(file));
+        assert.ok(command.includes(feed));
       }
     }
   }

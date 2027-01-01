@@ -155,5 +155,5 @@ test("a route's secondary guard accepts the same trusted source without weakenin
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }),
   }));
   assert.equal(response.status, 200);
-  assert.match(response.headers.get("set-cookie"), /pi_web_session=.*HttpOnly.*SameSite=lax/i);
+  assert.match(response.headers.get("set-cookie"), /pi_web_session_http=.*HttpOnly.*SameSite=lax/i);
 });

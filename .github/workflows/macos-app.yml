@@ -53,5 +53,7 @@ jobs:
           name: desktop-macos
           path: |
             packaging/macos/out/TSGW-Agent-macos-arm64.zip
+            packaging/macos/out/TSGW-Agent-macos-arm64.json
             packaging/macos/out/TSGW-Agent-macos-x64.zip
+            packaging/macos/out/TSGW-Agent-macos-x64.json
           if-no-files-found: error

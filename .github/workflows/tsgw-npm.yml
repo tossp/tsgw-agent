@@ -323,7 +323,7 @@ jobs:
         with:
           pattern: desktop-*
           merge-multiple: true
-      - name: Publish all four desktop archives
+      - name: Publish desktop archives and update feeds
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -331,10 +331,12 @@ jobs:
         run: |
           set -euo pipefail
           files=(TSGW-Agent-{macos,windows}-{arm64,x64}.zip)
+          feeds=(TSGW-Agent-{macos,windows}-{arm64,x64}.json)
           for file in "${files[@]}"; do unzip -tq "$file"; done
+          for feed in "${feeds[@]}"; do test -s "$feed"; done
           head=$(gh api "repos/$GH_REPO/commits/tsgw" --jq .sha)
           test "$head" = "$GITHUB_SHA"
-          gh release create "v$VERSION" "${files[@]}" --target "$GITHUB_SHA" \
+          gh release create "v$VERSION" "${files[@]}" "${feeds[@]}" --target "$GITHUB_SHA" \
             --notes '旧 dev 版首次升级请沿用原 npm 安装命令，latest 与 next 指向同一版本。' \
             --title "TSGW Agent $VERSION" --generate-notes --latest
 
